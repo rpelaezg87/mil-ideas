@@ -389,3 +389,54 @@ body.offline .topbar::after {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; }
 }
+
+/* ---------- miembros ---------- */
+
+.members-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow);
+  text-align: left;
+  font-size: 14px;
+}
+.members-row:active { background: var(--line); }
+.members-text { flex: 1; color: var(--muted); }
+.members-row .link { padding: 0; }
+.avatars { display: flex; }
+.avatars .avatar + .avatar { margin-left: -8px; }
+.avatar {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid var(--card);
+}
+.member-list { list-style: none; margin: 0; padding: 0; }
+.member-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; min-height: 52px; }
+.member-list li + li { border-top: 1px solid var(--line); }
+.member-list .avatar { width: 36px; height: 36px; font-size: 13px; }
+.member-name { flex: 1; min-width: 0; font-weight: 550; }
+.member-list .link.danger { display: inline; margin: 0; }
+.badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: 1px;
+}

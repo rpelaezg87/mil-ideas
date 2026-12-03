@@ -1,4 +1,4 @@
-import { createStore } from './store.js';
+import { createStore, newId } from './store.js';
 
 /* ------------------------------------------------------------- utilidades --- */
 
@@ -10,11 +10,6 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
 
-// IDs aleatorios difíciles de adivinar (funciona también fuera de HTTPS).
-const uid = (bytes = 12) => Array.from(
-  crypto.getRandomValues(new Uint8Array(bytes)),
-  (b) => b.toString(36).padStart(2, '0'),
-).join('').slice(0, bytes * 2);
 
 const ls = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -96,10 +91,12 @@ function go(hash) {
 
 function route() {
   closeSheet(true);
-  // Enlaces de invitación: ...?l=ID
+  // Enlaces de invitación: ...?l=ID&k=CODIGO
   const params = new URLSearchParams(location.search);
   const invite = params.get('l');
   if (invite) {
+    const code = params.get('k');
+    if (code) ls.set(`mi.invite.${invite}`, code);
     history.replaceState(null, '', `${location.pathname}#/l/${encodeURIComponent(invite)}`);
   }
   if (!S.me) return showWelcome();
@@ -189,7 +186,7 @@ function showHome() {
 
       <div class="section-head">
         <h2 class="section-title">Mis listas</h2>
-        ${S.store.mode === 'cloud' ? '<button class="link" data-act="join">Unirme con un código</button>' : ''}
+        ${S.store.mode === 'cloud' ? '<button class="link" data-act="join">Unirme con un enlace</button>' : ''}
       </div>
       ${S.lists.length ? `<ul class="lists">${S.lists.map((l) => {
         const s = summaries[l.id];
@@ -216,23 +213,70 @@ function stopWatching() {
   if (S.unwatch) { S.unwatch(); S.unwatch = null; }
 }
 
-function openList(id) {
-  if (S.view?.id === id && S.unwatch) return renderList();
+function openList(id, { force = false } = {}) {
+  if (!force && S.view?.id === id && S.unwatch) return renderList();
   stopWatching();
   S.filter = 'all';
   const cachedName = S.lists.find((l) => l.id === id)?.name;
-  S.view = { id, list: cachedName ? { id, name: cachedName } : null, items: [], loading: true };
+  S.view = { id, list: cachedName ? { id, name: cachedName } : null, items: [], members: [], loading: true };
   renderList();
   S.unwatch = S.store.watchList(id, (snap) => {
     if (S.view?.id !== id) return;
+    if (snap.denied) return onDenied(id);
+    if (!snap.fromCache) deniedRetries.delete(id);
     S.view = { id, ...snap, loading: false };
     if (snap.list) {
       upsertMyList(id, snap.list.name);
       saveSummary(id, snap.items);
+      if (!snap.fromCache) ls.del(`mi.invite.${id}`);
+      // Mantener mi nombre al día en la lista de miembros.
+      const mine = snap.members.find((m) => m.uid === S.store.uid);
+      if (mine && mine.name !== S.me && !snap.fromCache) S.store.setMyName(id, S.me);
     }
     renderList();
   });
 }
+
+// No soy miembro: si tengo un código de invitación, me uno; si no, aviso.
+const deniedRetries = new Map(); // listId -> intentos
+
+async function onDenied(id) {
+  stopWatching();
+  const code = ls.get(`mi.invite.${id}`, null);
+  // Una lista que ya era mía (p. ej. recién creada o al volver la señal) puede dar
+  // "sin acceso" un instante, mientras el servidor procesa los cambios: se reintenta.
+  const tries = deniedRetries.get(id) || 0;
+  if (!code && S.lists.some((l) => l.id === id) && tries < 2) {
+    deniedRetries.set(id, tries + 1);
+    setTimeout(() => { if (S.view?.id === id) openList(id, { force: true }); }, 1500 * (tries + 1));
+    return;
+  }
+  deniedRetries.delete(id);
+  if (!code) {
+    S.view = { id, list: null, items: [], members: [], denied: true };
+    return renderList();
+  }
+  S.view = { id, list: null, items: [], members: [], joining: true };
+  renderList();
+  try {
+    await S.store.join(id, code, S.me);
+    ls.del(`mi.invite.${id}`);
+    toast('Te uniste a la lista');
+    if (S.view?.id === id) openList(id, { force: true });
+  } catch (err) {
+    console.error(err);
+    ls.del(`mi.invite.${id}`);
+    if (S.view?.id !== id) return;
+    S.view = { id, list: null, items: [], members: [], denied: true, badInvite: navigator.onLine };
+    if (!navigator.onLine) {
+      ls.set(`mi.invite.${id}`, code); // reintentar cuando haya señal
+      S.view = { id, list: null, items: [], members: [], offlineJoin: true };
+    }
+    renderList();
+  }
+}
+
+const isOwner = () => S.store.mode === 'local' || S.view?.list?.owner === S.store.uid;
 
 function saveSummary(id, items) {
   const pending = items.filter((i) => !i.bought);
@@ -245,12 +289,24 @@ function renderList() {
   const v = S.view;
   if (!v) return;
 
-  if (v.missing) {
+  if (v.missing || v.denied) {
+    const known = S.lists.some((l) => l.id === v.id);
     app.innerHTML = `
-      ${listHeader('Lista no encontrada', false)}
+      ${listHeader(v.missing ? 'Lista no encontrada' : 'Sin acceso', false)}
       <main class="content"><div class="empty">
-        <p>Esta lista no existe o fue eliminada.</p>
-        <button class="btn" data-act="leave">Quitarla de mis listas</button>
+        <p>${v.missing ? 'Esta lista no existe o fue eliminada.'
+    : v.badInvite ? 'Este enlace de invitación ya no es válido.'
+      : 'No tienes acceso a esta lista.'}</p>
+        ${v.denied ? '<p class="muted">Pide a alguien de la lista que te envíe un enlace nuevo. Si te quitaron de la lista o la eliminaron, ya no puedes entrar.</p>' : ''}
+        ${known ? '<button class="btn" data-act="forget">Quitarla de mis listas</button>' : '<button class="btn" data-act="home">Ir al inicio</button>'}
+      </div></main>`;
+    return;
+  }
+  if (v.joining || v.offlineJoin) {
+    app.innerHTML = `
+      ${listHeader('Uniéndote…', false)}
+      <main class="content"><div class="empty">
+        <p class="muted">${v.offlineJoin ? 'Sin conexión. Te unirás a la lista cuando vuelva la señal.' : 'Uniéndote a la lista…'}</p>
       </div></main>`;
     return;
   }
@@ -315,6 +371,8 @@ function renderList() {
         ${noPrice ? `<p class="muted small">${noPrice} sin precio, no incluidos en el total</p>` : ''}
       </section>
 
+      ${S.store.mode === 'cloud' ? membersRow(v.members) : ''}
+
       ${chips}
 
       ${!items.length ? `
@@ -343,6 +401,18 @@ function renderList() {
         </section>` : ''}
     </main>
     <button class="fab" data-act="add">${icon.plus}<span>Agregar</span></button>`;
+}
+
+const initials = (name) => (name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
+function membersRow(members) {
+  const shown = members.slice().sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)).slice(0, 5);
+  return `
+    <button class="members-row" data-act="members">
+      <span class="avatars">${shown.map((m) => `<span class="avatar" title="${esc(m.name)}">${esc(initials(m.name))}</span>`).join('')}</span>
+      <span class="members-text">${members.length === 1 ? 'Solo tú' : `${members.length} miembros`}</span>
+      <span class="link">${members.length === 1 ? 'Invitar' : 'Ver'}</span>
+    </button>`;
 }
 
 function listHeader(title, actions) {
@@ -465,7 +535,7 @@ function itemSheet(item) {
       ls.set('mi.lastPlace', place);
 
       if (isNew) {
-        S.store.putItem(v.id, uid(10), {
+        S.store.putItem(v.id, newId(10), {
           name: name.slice(0, 120), qty, price, place,
           bought: false, addedBy: S.me, boughtBy: '', createdAt: Date.now(),
         });
@@ -483,18 +553,19 @@ function itemSheet(item) {
   });
 }
 
+const inviteUrl = () => `${location.origin}${location.pathname}?l=${encodeURIComponent(S.view.id)}&k=${encodeURIComponent(S.view.list.inviteCode)}`;
+
 function shareSheet() {
   const v = S.view;
-  const url = `${location.origin}${location.pathname}?l=${encodeURIComponent(v.id)}`;
+  const url = inviteUrl();
   const canShare = typeof navigator.share === 'function';
   openSheet(`
     <div class="sheet-form">
-      <h2>Compartir “${esc(v.list.name)}”</h2>
-      <p class="muted">Cualquiera con este enlace puede ver la lista y editarla.</p>
+      <h2>Invitar a “${esc(v.list.name)}”</h2>
+      <p class="muted">Quien abra este enlace se une a la lista y puede verla y editarla. En <em>Miembros</em> ves quién está${isOwner() ? ' y puedes quitar a alguien' : ''}.</p>
       <div class="share-box">
         <input readonly value="${esc(url)}" aria-label="Enlace de la lista">
       </div>
-      <p class="muted small">O pueden entrar a la app, tocar <em>Unirme con un código</em> y escribir: <strong class="code">${esc(v.id)}</strong></p>
       <div class="actions">
         <button type="button" class="btn" data-copy>Copiar enlace</button>
         ${canShare ? '<button type="button" class="btn primary" data-share>Enviar…</button>' : ''}
@@ -521,10 +592,13 @@ function menuSheet() {
   openSheet(`
     <div class="menu">
       <button data-m="rename">Cambiar nombre de la lista</button>
-      ${S.store.mode === 'cloud' ? '<button data-m="share">Compartir lista</button>' : ''}
+      ${S.store.mode === 'cloud' ? `<button data-m="share">Invitar a alguien</button>
+      <button data-m="members">Miembros (${v.members.length})</button>` : ''}
       ${boughtCount ? `<button data-m="clear">Quitar comprados (${boughtCount})</button>` : ''}
       <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
-      <button data-m="leave" class="danger">${S.store.mode === 'cloud' ? 'Salir de esta lista' : 'Eliminar lista'}</button>
+      ${isOwner()
+    ? '<button data-m="delete" class="danger">Eliminar lista para todos</button>'
+    : '<button data-m="leave" class="danger">Salir de esta lista</button>'}
       <button data-close class="cancel">Cancelar</button>
     </div>`, (sheet) => {
     sheet.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
@@ -534,8 +608,51 @@ function menuSheet() {
       if (m === 'share') shareSheet();
       if (m === 'clear') clearBought();
       if (m === 'me') meSheet();
+      if (m === 'members') membersSheet();
       if (m === 'leave') leaveList();
+      if (m === 'delete') deleteList();
     }));
+  });
+}
+
+function membersSheet() {
+  const v = S.view;
+  const owner = isOwner();
+  const ownerUid = v.list.owner;
+  const members = v.members.slice().sort((a, b) => (
+    (a.uid === ownerUid ? -1 : b.uid === ownerUid ? 1 : 0) || (a.joinedAt || 0) - (b.joinedAt || 0)
+  ));
+  openSheet(`
+    <div class="sheet-form">
+      <h2>Miembros de “${esc(v.list.name)}”</h2>
+      <ul class="member-list">
+        ${members.map((m) => `
+          <li>
+            <span class="avatar">${esc(initials(m.name))}</span>
+            <span class="member-name">${esc(m.name)}${m.uid === S.store.uid ? ' <span class="muted">(tú)</span>' : ''}
+              ${m.uid === ownerUid ? '<span class="badge">Creador</span>' : ''}</span>
+            ${owner && m.uid !== S.store.uid ? `<button class="link danger" data-remove="${esc(m.uid)}" data-name="${esc(m.name)}">Quitar</button>` : ''}
+          </li>`).join('')}
+      </ul>
+      ${owner ? '<p class="muted small">Al quitar a alguien se genera un enlace de invitación nuevo y el anterior deja de funcionar, para que no pueda volver a entrar.</p>' : ''}
+      <div class="actions">
+        ${owner ? '<button type="button" class="btn" data-reset>Cambiar enlace</button>' : ''}
+        <button type="button" class="btn primary" data-invite>Invitar</button>
+      </div>
+    </div>`, (sheet) => {
+    sheet.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', () => {
+      if (!confirm(`¿Quitar a ${b.dataset.name} de la lista? Ya no podrá verla ni editarla.`)) return;
+      S.store.removeMember(v.id, b.dataset.remove);
+      closeSheet(true);
+      toast(`Se quitó a ${b.dataset.name}`);
+    }));
+    $('[data-reset]', sheet)?.addEventListener('click', () => {
+      if (!confirm('¿Generar un enlace de invitación nuevo? El enlace anterior dejará de funcionar. Los miembros actuales no se ven afectados.')) return;
+      S.store.resetInvite(v.id);
+      closeSheet(true);
+      toast('Enlace nuevo generado');
+    });
+    $('[data-invite]', sheet).addEventListener('click', () => { closeSheet(true); shareSheet(); });
   });
 }
 
@@ -576,7 +693,12 @@ function renameSheet() {
 function meSheet() {
   textSheet({
     title: 'Tu nombre', label: 'Nombre', value: S.me, placeholder: 'Tu nombre', max: 40, submit: 'Guardar',
-    onSave: (name) => { S.me = name; ls.set('mi.me', name); route(); },
+    onSave: (name) => {
+      S.me = name;
+      ls.set('mi.me', name);
+      if (S.store.mode === 'cloud') S.lists.forEach((l) => S.store.setMyName(l.id, name));
+      route();
+    },
   });
 }
 
@@ -585,8 +707,13 @@ function newListSheet() {
     title: 'Nueva lista de compras', label: 'Nombre', value: '', placeholder: 'Ej: Compras de la semana',
     max: 80, submit: 'Crear',
     onSave: async (name) => {
-      const id = uid(12);
-      await S.store.createList(id, name, S.me);
+      const id = newId(12);
+      // Con conexión se espera a que el servidor confirme (así ya soy miembro al abrirla).
+      // Sin conexión se sigue igual: la lista queda guardada y se envía después.
+      await Promise.race([
+        S.store.createList(id, name, S.me).catch(() => {}),
+        new Promise((r) => setTimeout(r, navigator.onLine ? 8000 : 0)),
+      ]);
       upsertMyList(id, name);
       go(`#/l/${id}`);
     },
@@ -595,12 +722,14 @@ function newListSheet() {
 
 function joinSheet() {
   textSheet({
-    title: 'Unirme a una lista', label: 'Código o enlace', value: '', placeholder: 'Pega el enlace o escribe el código',
-    max: 300, submit: 'Unirme',
+    title: 'Unirme a una lista', label: 'Enlace de invitación', value: '', placeholder: 'Pega el enlace que te enviaron',
+    max: 400, submit: 'Unirme',
     onSave: (val) => {
-      const m = val.match(/[?&]l=([A-Za-z0-9_-]{6,64})/) || val.match(/#\/l\/([A-Za-z0-9_-]{6,64})/) || val.match(/^([A-Za-z0-9_-]{6,64})$/);
-      if (!m) { toast('Ese código no parece válido'); return; }
-      go(`#/l/${m[1]}`);
+      const l = val.match(/[?&]l=([A-Za-z0-9_-]{6,64})/);
+      const k = val.match(/[?&]k=([A-Za-z0-9_-]{6,64})/);
+      if (!l || !k) { toast('Ese enlace no parece válido'); return; }
+      ls.set(`mi.invite.${l[1]}`, k[1]);
+      go(`#/l/${l[1]}`);
     },
   });
 }
@@ -614,20 +743,36 @@ function clearBought() {
   toast('Se quitaron los comprados');
 }
 
-function leaveList() {
-  const v = S.view;
-  const local = S.store.mode === 'local';
-  const msg = local
-    ? '¿Eliminar esta lista? No se puede deshacer.'
-    : '¿Salir de esta lista? Seguirá existiendo para los demás y podrás volver con el enlace.';
-  if (v.list && !confirm(msg)) return;
-  S.lists = S.lists.filter((l) => l.id !== v.id);
+function forgetList(id) {
+  S.lists = S.lists.filter((l) => l.id !== id);
   saveLists();
   const sums = ls.get('mi.summaries', {});
-  delete sums[v.id];
+  delete sums[id];
   ls.set('mi.summaries', sums);
-  if (local) ls.del(`mi.local.${v.id}`);
+  ls.del(`mi.invite.${id}`);
+}
+
+function leaveList() {
+  const v = S.view;
+  if (!confirm('¿Salir de esta lista? Seguirá existiendo para los demás. Para volver vas a necesitar un enlace de invitación.')) return;
+  stopWatching();
+  S.store.leave(v.id);
+  forgetList(v.id);
   go('#/');
+}
+
+function deleteList() {
+  const v = S.view;
+  const others = v.members.length - 1;
+  const msg = others > 0
+    ? `¿Eliminar “${v.list.name}” para todos? ${others === 1 ? 'La otra persona' : `Las otras ${others} personas`} también la perderán. No se puede deshacer.`
+    : `¿Eliminar “${v.list.name}”? No se puede deshacer.`;
+  if (!confirm(msg)) return;
+  stopWatching();
+  S.store.deleteList(v.id, v.items.map((i) => i.id), v.members.map((m) => m.uid));
+  forgetList(v.id);
+  go('#/');
+  toast('Lista eliminada');
 }
 
 /* ---------------------------------------------------------------- eventos --- */
@@ -646,7 +791,8 @@ app.addEventListener('click', async (e) => {
   if (act === 'menu') menuSheet();
   if (act === 'rename') renameSheet();
   if (act === 'clear-bought') clearBought();
-  if (act === 'leave') leaveList();
+  if (act === 'forget') { forgetList(v.id); go('#/'); }
+  if (act === 'members') membersSheet();
   if (act === 'hide-ios-hint') { ls.set('mi.hideIOSHint', true); showHome(); }
   if (act === 'filter') {
     S.filter = el.dataset.place === '__all' ? 'all' : el.dataset.place;
@@ -682,7 +828,11 @@ window.addEventListener('hashchange', route);
 function updateNet() {
   document.body.classList.toggle('offline', !navigator.onLine);
 }
-window.addEventListener('online', () => { updateNet(); if (S.view && !S.view.list) renderList(); });
+window.addEventListener('online', () => {
+  updateNet();
+  if (S.view?.offlineJoin) openList(S.view.id, { force: true });
+  else if (S.view && !S.view.list) renderList();
+});
 window.addEventListener('offline', updateNet);
 
 /* ---------------------------------------------------------------- arranque --- */

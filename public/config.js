@@ -8,6 +8,10 @@
 // Estos valores no son secretos: la seguridad la dan las reglas de Firestore.
 export const firebaseConfig = null;
 
+// Solo para desarrollo: usar el emulador local de Firebase en lugar del real.
+// Ej: { host: '127.0.0.1', authPort: 9099, firestorePort: 8080 }
+export const emulator = null;
+
 /* Ejemplo:
 export const firebaseConfig = {
   apiKey: "AIza...",

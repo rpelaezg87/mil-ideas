@@ -7,7 +7,7 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 
 ## Qué hace
 
-- Crear listas de compras y compartirlas con un enlace o un código.
+- Crear listas de compras e invitar a otras personas con un enlace. Solo los miembros pueden ver la lista; el creador puede quitar miembros.
 - Ver los cambios de los demás en tiempo real.
 - Indicar en cada producto la cantidad, el precio por unidad y el lugar (supermercado, feria, etc.).
 - Ver los productos agrupados por lugar, filtrar por lugar y ver el subtotal de cada uno.
@@ -63,17 +63,23 @@ El plan gratuito (Spark) de Firebase alcanza para empezar.
 2. **Authentication → Comenzar → Método de acceso** y activa **Anónimo**. Cada teléfono queda identificado sin pedir correo ni contraseña.
 3. **Authentication → Configuración → Dominios autorizados** y agrega `TU-USUARIO.github.io`.
 4. **Firestore Database → Crear base de datos**. Elige una ubicación cercana, por ejemplo `southamerica-east1` (São Paulo), y empieza en *modo de producción*.
-5. En **Firestore → Reglas**, pega el contenido de [`firestore.rules`](firestore.rules) y publica.
+5. En **Firestore → Reglas**, pega el contenido de [`firestore.rules`](firestore.rules) y publica. Cada vez que cambie ese archivo, hay que volver a pegarlo.
 6. En **Configuración del proyecto (⚙️) → Tus apps**, agrega una app **Web** (`</>`). Copia el objeto `firebaseConfig` en [`public/config.js`](public/config.js), reemplazando `null`.
 7. Sube el cambio a GitHub. Desde ese momento, en cada lista aparece el botón **Compartir**.
 
 Las listas que se crearon en modo local no se pasan solas a la nube.
 
-### Cómo funciona compartir
+### Quién puede ver una lista
 
-- Cada lista tiene un ID aleatorio difícil de adivinar. Quien tiene el enlace (`...?l=ID`) o el código puede abrirla y editarla.
-- Las reglas impiden ver el listado de todas las listas: solo se puede entrar a una conociendo su ID.
-- **Salir de esta lista** solo la quita de tu teléfono; para los demás sigue existiendo.
+Solo los **miembros** de una lista pueden verla y editarla. Esto lo hacen cumplir las reglas de Firestore en el servidor, no solo la app.
+
+- Al crear una lista, quien la crea queda como **creador** y como su primer miembro.
+- **Invitar:** el botón Compartir genera un enlace con un código de invitación. Quien lo abre se une como miembro. Sin ese código, aunque alguien conozca la lista, ve "No tienes acceso".
+- **Miembros:** en cada lista se ve quiénes están. Cualquiera puede salir de una lista.
+- **Quitar a alguien** (solo el creador): esa persona pierde el acceso al instante y se genera un enlace nuevo, así no puede volver con el anterior.
+- **Cambiar enlace** (solo el creador): el enlace viejo deja de funcionar, por ejemplo si se reenvió a quien no correspondía. Los miembros actuales no se ven afectados.
+- **Eliminar lista para todos** (solo el creador).
+- No es posible listar ni buscar las listas de otros.
 
 ## Instalar en el teléfono
 

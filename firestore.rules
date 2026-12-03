@@ -1,33 +1,86 @@
 rules_version = '2';
 
 // Reglas de seguridad para Mil Ideas.
-// - Cada teléfono inicia sesión anónima automáticamente.
-// - Una lista solo se puede abrir conociendo su ID (va en el enlace para compartir):
-//   no se permite listar todas las listas.
-// - Se validan los campos y tamaños de lo que se guarda.
+//
+// - Cada teléfono inicia sesión anónima automáticamente (un uid por teléfono).
+// - Solo los MIEMBROS de una lista pueden verla y editarla.
+//   Ser miembro = existe lists/{listId}/members/{uid}.
+// - Para unirse hay que tener el enlace de invitación, que incluye el código
+//   inviteCode de la lista. El creador puede cambiar ese código (el enlace anterior
+//   deja de funcionar) y quitar miembros.
+// - No se permite listar todas las listas.
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
     function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function listPath(listId) { return /databases/$(database)/documents/lists/$(listId); }
+    function memberPath(listId, uid) { return /databases/$(database)/documents/lists/$(listId)/members/$(uid); }
+    function isMember(listId) { return signedIn() && exists(memberPath(listId, me())); }
+    function ownerOf(listId) { return get(listPath(listId)).data.owner; }
 
     match /lists/{listId} {
       function validList(d) {
-        return d.keys().hasOnly(['name', 'type', 'createdBy', 'createdAt', 'updatedAt'])
+        return d.keys().hasOnly(['name', 'type', 'owner', 'inviteCode', 'createdBy', 'createdAt', 'updatedAt'])
           && str(d.name, 1, 80)
           && d.type == 'shopping'
+          && d.owner is string
+          && str(d.inviteCode, 16, 64)
           && str(d.createdBy, 0, 40)
           && d.createdAt is number && d.updatedAt is number;
       }
 
-      allow get: if signedIn();
+      allow get: if isMember(listId);
       allow list: if false;
-      allow create: if signedIn() && listId.size() >= 16 && validList(request.resource.data);
-      allow update: if signedIn() && validList(request.resource.data)
-        && request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if false;
+
+      // Se crea junto con el documento de miembro del creador (en el mismo lote).
+      allow create: if signedIn()
+        && listId.size() >= 16
+        && validList(request.resource.data)
+        && request.resource.data.owner == me()
+        && existsAfter(memberPath(listId, me()));
+
+      // Cualquier miembro puede renombrar; solo el creador puede cambiar el código de invitación.
+      allow update: if isMember(listId)
+        && validList(request.resource.data)
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (request.resource.data.inviteCode == resource.data.inviteCode || resource.data.owner == me());
+
+      allow delete: if signedIn() && resource.data.owner == me();
+
+      match /members/{uid} {
+        function validMember(d) {
+          return d.keys().hasOnly(['name', 'code', 'joinedAt'])
+            && str(d.name, 1, 40)
+            && d.code is string
+            && d.joinedAt is number;
+        }
+
+        allow read: if isMember(listId);
+
+        // Unirse: solo a uno mismo y con el código de invitación vigente.
+        allow create: if signedIn()
+          && uid == me()
+          && validMember(request.resource.data)
+          && request.resource.data.code == getAfter(listPath(listId)).data.inviteCode;
+
+        // Cambiar el propio nombre.
+        allow update: if signedIn()
+          && uid == me()
+          && validMember(request.resource.data)
+          && request.resource.data.code == resource.data.code
+          && request.resource.data.joinedAt == resource.data.joinedAt;
+
+        // Salir (no el creador) / quitar a alguien (solo el creador) /
+        // el creador borra su propio registro solo si elimina la lista en el mismo lote.
+        allow delete: if signedIn() && (
+          (uid == me() && ownerOf(listId) != me())
+          || (ownerOf(listId) == me() && (uid != me() || !existsAfter(listPath(listId))))
+        );
+      }
 
       match /items/{itemId} {
-        function listExists() { return exists(/databases/$(database)/documents/lists/$(listId)); }
         function validItem(d) {
           return d.keys().hasOnly(['name', 'qty', 'price', 'place', 'bought', 'addedBy', 'boughtBy', 'createdAt', 'updatedAt'])
             && str(d.name, 1, 120)
@@ -39,9 +92,9 @@ service cloud.firestore {
             && d.createdAt is number && d.updatedAt is number;
         }
 
-        allow read: if signedIn();
-        allow create, update: if signedIn() && listExists() && validItem(request.resource.data);
-        allow delete: if signedIn();
+        allow read: if isMember(listId);
+        allow create, update: if isMember(listId) && validItem(request.resource.data);
+        allow delete: if isMember(listId);
       }
     }
   }

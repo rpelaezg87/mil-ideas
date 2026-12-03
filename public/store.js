@@ -4,17 +4,29 @@
 //           conexión (los cambios se guardan y se envían cuando vuelve la señal).
 //
 // Interfaz:
-//   mode                          'local' | 'cloud'
-//   createList(id, name, by)
+//   mode, uid
+//   createList(id, name, myName)
 //   renameList(id, name)
-//   watchList(id, cb) -> unsubscribe     cb({ list, items, missing, fromCache })
+//   watchList(id, cb) -> unsubscribe
+//       cb({ list, items, members, missing, denied, fromCache })
 //   putItem(listId, itemId, fields)      crea o actualiza (merge)
 //   deleteItem(listId, itemId)
 //   clearBought(listId, itemIds)
+//   join(listId, inviteCode, myName)     unirse con el código del enlace (requiere conexión)
+//   leave(listId)                        salir (no el creador)
+//   removeMember(listId, uid)            quitar a alguien y cambiar el enlace (solo creador)
+//   resetInvite(listId)                  cambiar el enlace (solo creador)
+//   deleteList(listId, itemIds, memberUids)   eliminar para todos (solo creador)
+//   setMyName(listId, name)
 
-import { firebaseConfig } from './config.js';
+import { firebaseConfig, emulator } from './config.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/13.4.0';
+
+export const newId = (bytes = 12) => Array.from(
+  crypto.getRandomValues(new Uint8Array(bytes)),
+  (b) => b.toString(36).padStart(2, '0'),
+).join('').slice(0, bytes * 2);
 
 export async function createStore() {
   return firebaseConfig ? cloudStore(firebaseConfig) : localStore();
@@ -25,14 +37,21 @@ export async function createStore() {
 function localStore() {
   const key = (id) => `mi.local.${id}`;
   const subs = new Map(); // listId -> Set<cb>
+  const uid = 'local';
 
   const read = (id) => {
     try { return JSON.parse(localStorage.getItem(key(id))); } catch { return null; }
   };
   const snapshot = (id) => {
     const data = read(id);
-    if (!data) return { list: null, items: [], missing: true, fromCache: false };
-    return { list: data.list, items: Object.values(data.items), missing: false, fromCache: false };
+    if (!data) return { list: null, items: [], members: [], missing: true, fromCache: false };
+    return {
+      list: data.list,
+      items: Object.values(data.items),
+      members: [{ uid, name: data.list.createdBy, joinedAt: data.list.createdAt }],
+      missing: false,
+      fromCache: false,
+    };
   };
   const emit = (id) => subs.get(id)?.forEach((cb) => cb(snapshot(id)));
   const write = (id, fn) => {
@@ -50,10 +69,11 @@ function localStore() {
 
   return {
     mode: 'local',
-    async createList(id, name, by) {
+    uid,
+    async createList(id, name, myName) {
       const now = Date.now();
       localStorage.setItem(key(id), JSON.stringify({
-        list: { id, name, type: 'shopping', createdBy: by, createdAt: now, updatedAt: now },
+        list: { id, name, type: 'shopping', owner: uid, createdBy: myName, createdAt: now, updatedAt: now },
         items: {},
       }));
       emit(id);
@@ -78,6 +98,14 @@ function localStore() {
     async clearBought(listId, ids) {
       write(listId, (d) => ids.forEach((i) => delete d.items[i]));
     },
+    async join() { throw new Error('Compartir no está disponible en modo local'); },
+    async leave(listId) { localStorage.removeItem(key(listId)); },
+    async removeMember() {},
+    async resetInvite() {},
+    async deleteList(listId) { localStorage.removeItem(key(listId)); emit(listId); },
+    async setMyName(listId, name) {
+      write(listId, (d) => { d.list.createdBy = name; });
+    },
   };
 }
 
@@ -89,9 +117,9 @@ async function cloudStore(config) {
     import(`${FB}/firebase-auth.js`),
     import(`${FB}/firebase-firestore.js`),
   ]);
-  const { getAuth, signInAnonymously, onAuthStateChanged } = auth;
+  const { getAuth, signInAnonymously, onAuthStateChanged, connectAuthEmulator } = auth;
   const {
-    initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+    initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
     doc, collection, setDoc, deleteDoc, onSnapshot, writeBatch,
   } = fs;
 
@@ -99,59 +127,101 @@ async function cloudStore(config) {
   const db = initializeFirestore(app, {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
   });
+  const a = getAuth(app);
+  if (emulator) {
+    connectAuthEmulator(a, `http://${emulator.host}:${emulator.authPort}`, { disableWarnings: true });
+    connectFirestoreEmulator(db, emulator.host, emulator.firestorePort);
+  }
 
   // Sesión anónima: cada teléfono obtiene un usuario sin pedir correo ni contraseña.
-  const a = getAuth(app);
-  await new Promise((resolve, reject) => {
-    const stop = onAuthStateChanged(a, (user) => {
-      if (user) { stop(); resolve(user); }
+  const user = await new Promise((resolve, reject) => {
+    const stop = onAuthStateChanged(a, (u) => {
+      if (u) { stop(); resolve(u); }
     });
     if (!a.currentUser) signInAnonymously(a).catch((err) => { stop(); reject(err); });
   });
+  const uid = user.uid;
 
   const listRef = (id) => doc(db, 'lists', id);
   const itemRef = (listId, itemId) => doc(db, 'lists', listId, 'items', itemId);
+  const memberRef = (listId, memberUid) => doc(db, 'lists', listId, 'members', memberUid);
   const itemsCol = (listId) => collection(db, 'lists', listId, 'items');
+  const membersCol = (listId) => collection(db, 'lists', listId, 'members');
 
   // Sin conexión, las promesas de escritura no se resuelven hasta que vuelve la señal,
   // pero el cambio ya se ve en la app. Por eso no se esperan.
   const fire = (p) => { p.catch((err) => console.error('Error al guardar', err)); };
 
+  // Firestore admite hasta 500 operaciones por lote.
+  function batches(ops) {
+    for (let i = 0; i < ops.length; i += 450) {
+      const b = writeBatch(db);
+      ops.slice(i, i + 450).forEach((op) => op(b));
+      fire(b.commit());
+    }
+  }
+
   return {
     mode: 'cloud',
-    async createList(id, name, by) {
+    uid,
+    async createList(id, name, myName) {
       const now = Date.now();
-      fire(setDoc(listRef(id), { name, type: 'shopping', createdBy: by, createdAt: now, updatedAt: now }));
+      const code = newId(12);
+      const b = writeBatch(db);
+      b.set(listRef(id), {
+        name, type: 'shopping', owner: uid, inviteCode: code, createdBy: myName, createdAt: now, updatedAt: now,
+      });
+      b.set(memberRef(id, uid), { name: myName, code, joinedAt: now });
+      const p = b.commit();
+      fire(p);
+      return p; // sin conexión no se resuelve hasta que vuelva la señal
     },
     async renameList(id, name) {
       fire(setDoc(listRef(id), { name, updatedAt: Date.now() }, { merge: true }));
     },
     watchList(id, cb) {
-      let list, items, listFromCache = true, itemsFromCache = true;
+      let list, items, members;
+      const cacheFlags = { list: true, items: true, members: true };
+      let stopped = false;
       const out = () => {
-        if (list === undefined || items === undefined) return;
+        if (stopped || list === undefined || items === undefined || members === undefined) return;
         cb({
           list,
           items,
-          missing: list === null && !listFromCache,
-          fromCache: listFromCache || itemsFromCache,
+          members,
+          missing: list === null && !cacheFlags.list,
+          denied: false,
+          fromCache: cacheFlags.list || cacheFlags.items || cacheFlags.members,
         });
       };
+      const unsubs = [];
+      const stopAll = () => { stopped = true; unsubs.forEach((u) => u()); };
       const onErr = (err) => {
-        console.error(err);
-        if (err.code === 'permission-denied') cb({ list: null, items: [], missing: true, fromCache: false });
+        if (stopped) return;
+        stopAll();
+        if (err.code === 'permission-denied') {
+          // No soy miembro (o la lista no existe: para quien no es miembro no se distingue).
+          cb({ list: null, items: [], members: [], missing: false, denied: true, fromCache: false });
+        } else {
+          console.error(err);
+        }
       };
-      const u1 = onSnapshot(listRef(id), { includeMetadataChanges: true }, (s) => {
+      unsubs.push(onSnapshot(listRef(id), { includeMetadataChanges: true }, (s) => {
         list = s.exists() ? { id: s.id, ...s.data() } : null;
-        listFromCache = s.metadata.fromCache;
+        cacheFlags.list = s.metadata.fromCache;
         out();
-      }, onErr);
-      const u2 = onSnapshot(itemsCol(id), { includeMetadataChanges: true }, (s) => {
+      }, onErr));
+      unsubs.push(onSnapshot(itemsCol(id), { includeMetadataChanges: true }, (s) => {
         items = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-        itemsFromCache = s.metadata.fromCache;
+        cacheFlags.items = s.metadata.fromCache;
         out();
-      }, onErr);
-      return () => { u1(); u2(); };
+      }, onErr));
+      unsubs.push(onSnapshot(membersCol(id), { includeMetadataChanges: true }, (s) => {
+        members = s.docs.map((d) => ({ uid: d.id, name: d.data().name, joinedAt: d.data().joinedAt }));
+        cacheFlags.members = s.metadata.fromCache;
+        out();
+      }, onErr));
+      return stopAll;
     },
     async putItem(listId, itemId, fields) {
       fire(setDoc(itemRef(listId, itemId), { ...fields, updatedAt: Date.now() }, { merge: true }));
@@ -160,11 +230,34 @@ async function cloudStore(config) {
       fire(deleteDoc(itemRef(listId, itemId)));
     },
     async clearBought(listId, ids) {
-      for (let i = 0; i < ids.length; i += 400) {
-        const batch = writeBatch(db);
-        ids.slice(i, i + 400).forEach((itemId) => batch.delete(itemRef(listId, itemId)));
-        fire(batch.commit());
-      }
+      batches(ids.map((itemId) => (b) => b.delete(itemRef(listId, itemId))));
+    },
+    async join(listId, code, myName) {
+      // Se espera la confirmación del servidor: si el código no es válido, falla acá.
+      await setDoc(memberRef(listId, uid), { name: myName, code, joinedAt: Date.now() });
+    },
+    async leave(listId) {
+      fire(deleteDoc(memberRef(listId, uid)));
+    },
+    async removeMember(listId, memberUid) {
+      const b = writeBatch(db);
+      b.set(listRef(listId), { inviteCode: newId(12), updatedAt: Date.now() }, { merge: true });
+      b.delete(memberRef(listId, memberUid));
+      fire(b.commit());
+    },
+    async resetInvite(listId) {
+      fire(setDoc(listRef(listId), { inviteCode: newId(12), updatedAt: Date.now() }, { merge: true }));
+    },
+    async deleteList(listId, itemIds, memberUids) {
+      // Primero los productos; al final, en un mismo lote, los miembros y la lista.
+      batches(itemIds.map((itemId) => (b) => b.delete(itemRef(listId, itemId))));
+      const b = writeBatch(db);
+      memberUids.forEach((m) => b.delete(memberRef(listId, m)));
+      b.delete(listRef(listId));
+      fire(b.commit());
+    },
+    async setMyName(listId, name) {
+      fire(setDoc(memberRef(listId, uid), { name }, { merge: true }));
     },
   };
 }
