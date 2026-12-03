@@ -646,14 +646,14 @@ function paintList() {
   if (v.list.type === 'tasks') return renderTasks();
 
   const items = v.items;
-  const places = [...new Set(items.map((i) => i.place).filter(Boolean))].sort(byName);
+  // Lugares: los principales y también los otros anotados en cada producto.
+  const places = [...new Set(items.flatMap(placesOf).filter(Boolean))].sort(byName);
   const hasNoPlace = items.some((i) => !i.place);
   if (S.filter !== 'all' && !(S.filter === '' ? hasNoPlace : places.includes(S.filter))) S.filter = 'all';
 
   // El lugar elegido define el resumen; la búsqueda solo filtra lo que se muestra.
-  const scoped = items.filter((i) => (
-    S.filter === 'all' || (S.filter === '' ? !i.place : i.place === S.filter)
-  ));
+  // Al filtrar por un lugar se incluyen los productos que también se pueden comprar ahí.
+  const scoped = items.filter((i) => S.filter === 'all' || atPlace(i, S.filter));
   const q = norm(S.q);
   const matches = (i) => !q || norm(i.name).includes(q) || norm(i.place).includes(q);
   const visible = scoped.filter(matches);
@@ -661,9 +661,9 @@ function paintList() {
   const scopedBought = scoped.filter((i) => i.bought);
   const pending = visible.filter((i) => !i.bought);
   const bought = visible.filter((i) => i.bought);
-  const pendingTotal = scopedPending.reduce((s, i) => s + subtotal(i), 0);
-  const boughtTotal = scopedBought.reduce((s, i) => s + subtotal(i), 0);
-  const noPrice = scopedPending.filter((i) => i.price == null).length;
+  const pendingTotal = scopedPending.reduce((s, i) => s + lineTotal(i), 0);
+  const boughtTotal = scopedBought.reduce((s, i) => s + lineTotal(i), 0);
+  const noPrice = scopedPending.filter((i) => unitPrice(i) == null).length;
   const progress = pctOf(scopedBought.length, scoped.length);
 
   // Productos pendientes repetidos (mismo nombre, sin importar mayúsculas, tildes ni plural).
@@ -681,6 +681,11 @@ function paintList() {
     placeStats.set(k, st);
   });
   const statText = (k) => { const st = placeStats.get(k); return st ? `${st.bought}/${st.total}` : ''; };
+  // En los filtros: cuántos productos se pueden comprar en cada lugar (principal u otro).
+  const chipText = (k) => {
+    const all = items.filter((i) => atPlace(i, k));
+    return `${all.filter((i) => i.bought).length}/${all.length}`;
+  };
 
   // Pendientes agrupados por lugar.
   const groups = new Map();
@@ -697,7 +702,7 @@ function paintList() {
   const chips = (places.length + (hasNoPlace ? 1 : 0)) > 1 ? `
     <nav class="chips" aria-label="Filtrar por lugar">
       <button class="chip ${S.filter === 'all' ? 'on' : ''}" data-act="filter" data-place="__all">Todos</button>
-      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${placeLabel(p)} <span class="chip-count">${statText(p)}</span></button>`).join('')}
+      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${placeLabel(p)} <span class="chip-count">${chipText(p)}</span></button>`).join('')}
       ${hasNoPlace ? `<button class="chip ${S.filter === '' ? 'on' : ''}" data-act="filter" data-place="">Sin lugar <span class="chip-count">${statText('')}</span></button>` : ''}
     </nav>` : '';
 
@@ -832,6 +837,26 @@ function listHeader(title, actions) {
 
 const MAX_OTHERS = 6;
 
+// Lugares donde se puede comprar un producto: el principal y los otros.
+const placesOf = (i) => [i.place || '', ...(i.others || []).map((o) => o.place).filter(Boolean)];
+const atPlace = (i, place) => (place === '' ? !i.place : placesOf(i).includes(place));
+// Precio unitario en un lugar (null si no se anotó).
+function priceAt(i, place) {
+  if ((i.place || '') === place) return i.price ?? null;
+  return (i.others || []).find((o) => o.place === place)?.price ?? null;
+}
+// La opción más barata entre todos los lugares con precio.
+function bestOption(i) {
+  return [{ place: i.place || '', price: i.price }, ...(i.others || [])]
+    .filter((o) => o.price != null && o.place)
+    .reduce((a, b) => (!a || b.price < a.price ? b : a), null);
+}
+// Lugar del filtro activo, si es un lugar concreto.
+const herePlace = () => (S.filter !== 'all' && S.filter !== '' ? S.filter : null);
+// Precio unitario que se usa en pantalla: el del lugar filtrado o el principal.
+const unitPrice = (i) => (herePlace() ? priceAt(i, herePlace()) : i.price ?? null);
+const lineTotal = (i) => { const u = unitPrice(i); return u == null ? 0 : u * (i.qty || 1); };
+
 // El lugar alternativo más barato que el elegido (o null).
 function cheaperOption(i) {
   const opts = (i.others || []).filter((o) => o.price != null && o.place);
@@ -843,9 +868,20 @@ function cheaperOption(i) {
 function itemRow(i, repeated = false) {
   const details = [];
   if (repeated) details.push('<span class="dup-badge">Repetido</span>');
-  if (i.qty && i.qty !== 1) details.push(`${qtyText(i.qty)} ×${i.price != null ? ` ${money(i.price)}` : ''}`);
+  const here = herePlace();
+  const unit = unitPrice(i);
+  if (i.qty && i.qty !== 1) details.push(`${qtyText(i.qty)} ×${unit != null ? ` ${money(unit)}` : ''}`);
   if (i.bought && i.place && S.filter === 'all') details.push(esc(i.place));
-  if (!i.bought && i.others?.length) {
+  if (here && !i.bought && i.others?.length) {
+    // Filtrando por un lugar: comparar el precio de aquí con el mejor.
+    const best = bestOption(i);
+    if (unit == null) details.push('<span class="muted">Sin precio aquí</span>');
+    if (best && best.place !== here && (unit == null || best.price < unit)) {
+      details.push(`<span class="pricier">Más barato en ${placeLabel(best.place)}: ${money(best.price)}</span>`);
+    } else if (best && best.place === here) {
+      details.push('<span class="cheaper">Mejor precio</span>');
+    }
+  } else if (!i.bought && i.others?.length) {
     const c = cheaperOption(i);
     details.push(c
       ? `<span class="cheaper">Más barato en ${placeLabel(c.place)}: ${money(c.price)}</span>`
@@ -860,7 +896,7 @@ function itemRow(i, repeated = false) {
         <span class="item-name">${productEmoji(i.name) ? `<span class="item-emoji" aria-hidden="true">${productEmoji(i.name)}</span>` : ''}${esc(i.name)}</span>
         ${details.length ? `<span class="item-meta">${details.join(' · ')}</span>` : ''}
       </button>
-      <span class="item-price">${i.price != null ? money(subtotal(i)) : '<span class="muted">—</span>'}</span>
+      <span class="item-price">${unit != null ? money(lineTotal(i)) : '<span class="muted">—</span>'}</span>
     </li>`;
 }
 
@@ -2083,7 +2119,18 @@ app.addEventListener('click', async (e) => {
     if (!item) return;
     const bought = !item.bought;
     navigator.vibrate?.(10);
-    S.store.putItem(v.id, item.id, { bought, boughtBy: bought ? S.me : '' });
+    const here = herePlace();
+    if (bought && here && (item.place || '') !== here && atPlace(item, here)) {
+      // Comprado en uno de los otros lugares: pasa a ser el principal, con su precio.
+      const others = (item.others || []).filter((o) => o.place !== here);
+      if (item.place || item.price != null) others.unshift({ place: item.place || '', price: item.price ?? null });
+      S.store.putItem(v.id, item.id, {
+        bought, boughtBy: S.me, place: here, price: priceAt(item, here), others: others.slice(0, MAX_OTHERS),
+      });
+      toast(`Comprado en ${here}`);
+    } else {
+      S.store.putItem(v.id, item.id, { bought, boughtBy: bought ? S.me : '' });
+    }
   }
   if (act === 'install' && S.installPrompt) {
     S.installPrompt.prompt();

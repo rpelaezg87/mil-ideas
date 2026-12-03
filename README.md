@@ -24,6 +24,7 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 - **Ícono automático** según el producto (🥛 leche, 🍪 galletas, 🍞 pan…) y según el tipo de lugar (🛒 súper, 🧺 feria, 💊 farmacia…). Los íconos se calculan en el teléfono (`products.js`); no se usan logos de marcas.
 - **Productos repetidos:** los pendientes con el mismo nombre (sin importar mayúsculas, tildes ni plural) se marcan como *Repetido*, con un aviso arriba de la lista. Al escribir un producto que ya está, el formulario avisa.
 - **Varios lugares y precios por producto:** además del lugar donde se va a comprar, se pueden anotar otros lugares con su precio (hasta 6). Si alguno es más barato, la lista lo indica ("Más barato en Disco: $ 52"), y con **Usar** se pasa a ser el lugar principal.
+- **Filtrar por un lugar** muestra también los productos que tienen ese lugar entre sus otros lugares, con el precio de ahí. Si en otro lugar está más barato se marca ("Más barato en Panadería: $ 40"), o "Mejor precio" si ese lugar es el más barato. Al marcar uno como comprado estando en ese filtro, queda comprado en ese lugar y a ese precio.
 - Buscador de productos o lugares.
 
 - Crear listas de compras e invitar a otras personas con un enlace. Solo los miembros pueden ver la lista; el creador puede quitar miembros.
