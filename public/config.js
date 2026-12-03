@@ -6,7 +6,14 @@
 // Para activar el modo compartido, pega acá la configuración web de tu
 // proyecto de Firebase (ver README.md → "Activar listas compartidas").
 // Estos valores no son secretos: la seguridad la dan las reglas de Firestore.
-export const firebaseConfig = null;
+export const firebaseConfig = {
+  apiKey: 'AIzaSyBsR97k66eifqW7meRd8Nfe_yoTN5b4tvA',
+  authDomain: 'milideas-1ad57.firebaseapp.com',
+  projectId: 'milideas-1ad57',
+  storageBucket: 'milideas-1ad57.firebasestorage.app',
+  messagingSenderId: '973927181031',
+  appId: '1:973927181031:web:31eb8a8a0b3d56a1a65042',
+};
 
 // Solo para desarrollo: usar el emulador local de Firebase en lugar del real.
 // Ej: { host: '127.0.0.1', authPort: 9099, firestorePort: 8080 }
