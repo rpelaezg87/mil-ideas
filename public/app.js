@@ -18,8 +18,10 @@ const ls = {
   del(k) { localStorage.removeItem(k); },
 };
 
-const nf = new Intl.NumberFormat('es', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
-const nf2 = new Intl.NumberFormat('es', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const nf = new Intl.NumberFormat('es', { minimumFractionDigits: 0, maximumFractionDigits: 2, useGrouping: 'always' });
+const nf2 = new Intl.NumberFormat('es', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' });
+// Para los campos de los formularios: sin separador de miles ("1200,5").
+const nfIn = new Intl.NumberFormat('es', { minimumFractionDigits: 0, maximumFractionDigits: 2, useGrouping: false });
 const money = (n) => {
   const r = Math.round(n * 100) / 100;
   return `$ ${Number.isInteger(r) ? nf.format(r) : nf2.format(r)}`;
@@ -28,8 +30,8 @@ const qtyText = (q) => nf.format(q);
 const parseNum = (s) => {
   const t = String(s ?? '').trim().replace(/\s/g, '');
   if (!t) return null;
-  // Acepta "1.234,50", "1234,5" y "1234.5".
-  const norm = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
+  // Acepta "1.234,50", "1234,5", "1.200" (mil doscientos) y "1234.5".
+  const norm = t.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '').replace(',', '.') : t;
   const n = Number(norm);
   return Number.isFinite(n) ? n : NaN;
 };
@@ -121,6 +123,7 @@ function route() {
 
 function showWelcome() {
   stopWatching();
+  stopHomeWatch();
   app.innerHTML = `
     <main class="welcome">
       <img src="icons/icon-192.png" alt="" class="welcome-logo" width="72" height="72">
@@ -152,11 +155,170 @@ const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent)
   || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 
+// Volver a dibujar sin perder el foco ni el cursor del buscador mientras se escribe.
+function captureFocus() {
+  const el = document.activeElement;
+  if (!el?.dataset?.search) return null;
+  return { key: el.dataset.search, start: el.selectionStart, end: el.selectionEnd };
+}
+function restoreFocus(f) {
+  if (!f) return;
+  const el = app.querySelector(`[data-search="${f.key}"]`);
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  try { el.setSelectionRange(f.start, f.end); } catch { /* no aplica */ }
+}
+
+// Búsqueda sin distinguir mayúsculas ni tildes.
+const norm = (t) => String(t ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+
+// Anillo de progreso (widget de porcentaje completado).
+function ring(pct, size = 44, label = true) {
+  const r = 16;
+  const c = 2 * Math.PI * r;
+  const p = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+  return `
+    <span class="ring ${pct === 100 ? 'full' : ''}" style="width:${size}px;height:${size}px" role="img" aria-label="${pct == null ? 'Sin productos' : `${p}% completado`}">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <circle class="ring-bg" cx="20" cy="20" r="${r}"/>
+        ${p > 0 ? `<circle class="ring-fg" cx="20" cy="20" r="${r}" stroke-dasharray="${(c * p) / 100} ${c}" transform="rotate(-90 20 20)"/>` : ''}
+      </svg>
+      ${label ? `<span class="ring-label">${pct == null ? '—' : pct === 100 ? icon.check : `${p}%`}</span>` : ''}
+    </span>`;
+}
+
+const pctOf = (done, total) => (total ? Math.round((done / total) * 100) : null);
+
+/* --- inicio: escucha en vivo todas mis listas para que los widgets estén al día --- */
+
+S.home = { q: '', type: 'all' };
+S.homeWatch = new Map();
+S.homeStatus = {};
+let homeTimer;
+
+function watchHomeLists() {
+  if (!S.store) return;
+  for (const l of S.lists) {
+    if (S.homeWatch.has(l.id)) continue;
+    S.homeWatch.set(l.id, S.store.watchList(l.id, (snap) => {
+      if (snap.denied) S.homeStatus[l.id] = 'denied';
+      else if (snap.missing) S.homeStatus[l.id] = 'missing';
+      else if (snap.list) {
+        delete S.homeStatus[l.id];
+        saveSummary(l.id, snap);
+        upsertMyList(l.id, snap.list.name, snap.list.type);
+      }
+      clearTimeout(homeTimer);
+      homeTimer = setTimeout(() => { if (!S.view && S.me && !/^#\/l\//.test(location.hash)) showHome(); }, 120);
+    }));
+  }
+}
+
+function stopHomeWatch() {
+  S.homeWatch.forEach((u) => u());
+  S.homeWatch.clear();
+}
+
 function showHome() {
+  const f = captureFocus();
+  renderHome();
+  restoreFocus(f);
+}
+
+function renderHome() {
   stopWatching();
   S.view = null;
-  const summaries = ls.get('mi.summaries', {});
+  watchHomeLists();
+  const sums = ls.get('mi.summaries', {});
   const showIOSHint = isIOS() && !isStandalone() && !ls.get('mi.hideIOSHint', false);
+
+  const shopping = S.lists.filter((l) => l.type !== 'expenses');
+  const groups = S.lists.filter((l) => l.type === 'expenses');
+
+  // Widgets de resumen
+  let pendItems = 0;
+  let pendMoney = 0;
+  let listsPending = 0;
+  let allItems = 0;
+  let allBought = 0;
+  shopping.forEach((l) => {
+    const s = sums[l.id];
+    if (!s || S.homeStatus[l.id]) return;
+    pendItems += s.pending || 0;
+    pendMoney += s.pendingTotal || 0;
+    allItems += s.total ?? (s.pending || 0);
+    allBought += s.bought || 0;
+    if (s.pending) listsPending++;
+  });
+  let net = 0;
+  let groupsOpen = 0;
+  groups.forEach((l) => {
+    const b = S.homeStatus[l.id] ? 0 : sums[l.id]?.myBalance || 0;
+    net += b;
+    if (b) groupsOpen++;
+  });
+
+  // Filtros
+  const q = norm(S.home.q);
+  const t = S.home.type;
+  const filtered = S.lists.filter((l) => {
+    const isExp = l.type === 'expenses';
+    const s = sums[l.id];
+    if (t === 'shopping' && isExp) return false;
+    if (t === 'expenses' && !isExp) return false;
+    if (t === 'pending' && (!s || (isExp ? !s.myBalance : !s.pending))) return false;
+    if (q && !norm(l.name).includes(q)) return false;
+    return true;
+  });
+  const filtering = q || t !== 'all';
+
+  const row = (l) => {
+    const s = sums[l.id];
+    const st = S.homeStatus[l.id];
+    const isExp = l.type === 'expenses';
+    let meta = 'Abrir';
+    let lead = `<span class="list-icon">${isExp ? icon.wallet : icon.cart}</span>`;
+    if (st) {
+      meta = st === 'missing' ? 'Ya no existe' : 'Sin acceso';
+    } else if (s && isExp) {
+      meta = s.myBalance > 0 ? `Te deben ${money(s.myBalance / 100)}`
+        : s.myBalance < 0 ? `Debes ${money(-s.myBalance / 100)}` : 'Estás al día';
+      if (s.count) meta += ` · ${s.count} ${s.count === 1 ? 'gasto' : 'gastos'}`;
+      lead = `<span class="list-icon balance ${s.myBalance > 0 ? 'pos' : s.myBalance < 0 ? 'neg' : ''}">${icon.wallet}</span>`;
+    } else if (s) {
+      const total = s.total ?? s.pending;
+      const bought = s.bought || 0;
+      meta = !total ? 'Vacía'
+        : s.pending ? `${bought} de ${total} comprados${s.pendingTotal ? ` · faltan ${money(s.pendingTotal)}` : ''}`
+          : 'Todo comprado';
+      lead = ring(pctOf(bought, total), 44);
+    }
+    return `
+      <li><a class="list-row" href="#/l/${esc(l.id)}">
+        ${lead}
+        <span class="list-text"><strong>${esc(l.name)}</strong><span class="muted">${esc(meta)}</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a></li>`;
+  };
+
+  const tools = `
+      <div class="tools">
+        <button class="tool" data-act="new-list" data-type="shopping">
+          <span class="tool-icon">${icon.cart}</span>
+          <span class="tool-name">Lista de compras</span>
+          <span class="tool-desc">Qué comprar, cuánto cuesta y dónde</span>
+        </button>
+        <button class="tool" data-act="new-list" data-type="expenses">
+          <span class="tool-icon">${icon.wallet}</span>
+          <span class="tool-name">Gastos compartidos</span>
+          <span class="tool-desc">Quién pagó, cuánto y quién le debe a quién</span>
+        </button>
+        <div class="tool soon" aria-disabled="true">
+          <span class="tool-icon">${icon.tasks}</span>
+          <span class="tool-name">Tareas</span>
+          <span class="tool-desc">Próximamente</span>
+        </div>
+      </div>`;
 
   app.innerHTML = `
     <header class="topbar home">
@@ -177,50 +339,52 @@ function showHome() {
           <p><strong>Modo local.</strong> Las listas se guardan solo en este dispositivo. Para compartirlas, falta conectar la base de datos (ver README).</p>
         </section>` : ''}
 
-      <h2 class="section-title">Herramientas</h2>
-      <div class="tools">
-        <button class="tool" data-act="new-list" data-type="shopping">
-          <span class="tool-icon">${icon.cart}</span>
-          <span class="tool-name">Lista de compras</span>
-          <span class="tool-desc">Qué comprar, cuánto cuesta y dónde</span>
-        </button>
-        <button class="tool" data-act="new-list" data-type="expenses">
-          <span class="tool-icon">${icon.wallet}</span>
-          <span class="tool-name">Gastos compartidos</span>
-          <span class="tool-desc">Quién pagó, cuánto y quién le debe a quién</span>
-        </button>
-        <div class="tool soon" aria-disabled="true">
-          <span class="tool-icon">${icon.tasks}</span>
-          <span class="tool-name">Tareas</span>
-          <span class="tool-desc">Próximamente</span>
-        </div>
-      </div>
+      ${S.lists.length ? `
+        <div class="widgets">
+          ${shopping.length ? `
+            <button class="widget ${t === 'shopping' ? 'on' : ''}" data-act="home-type" data-type="shopping">
+              ${ring(pctOf(allBought, allItems), 52)}
+              <span class="w-text">
+                <span class="eyebrow">Por comprar</span>
+                <span class="w-big">${pendItems ? money(pendMoney) : 'Nada'}</span>
+                <span class="muted small">${pendItems ? `${pendItems} ${pendItems === 1 ? 'producto' : 'productos'} · ${listsPending} ${listsPending === 1 ? 'lista' : 'listas'}` : 'Todo comprado'}</span>
+              </span>
+            </button>` : ''}
+          ${groups.length ? `
+            <button class="widget ${t === 'expenses' ? 'on' : ''}" data-act="home-type" data-type="expenses">
+              <span class="w-icon ${net > 0 ? 'pos' : net < 0 ? 'neg' : ''}">${icon.wallet}</span>
+              <span class="w-text">
+                <span class="eyebrow">${net > 0 ? 'Te deben' : net < 0 ? 'Debes' : 'Tu saldo'}</span>
+                <span class="w-big ${net > 0 ? 'pos' : net < 0 ? 'neg' : ''}">${net ? money(Math.abs(net) / 100) : 'Al día'}</span>
+                <span class="muted small">${groupsOpen ? `${groupsOpen} de ${groups.length} ${groups.length === 1 ? 'grupo' : 'grupos'} con saldo` : `${groups.length} ${groups.length === 1 ? 'grupo' : 'grupos'}`}</span>
+              </span>
+            </button>` : ''}
+        </div>` : ''}
 
-      <div class="section-head">
-        <h2 class="section-title">Mis listas y grupos</h2>
-        ${S.store.mode === 'cloud' ? '<button class="link" data-act="join">Unirme con un enlace</button>' : ''}
-      </div>
-      ${S.lists.length ? `<ul class="lists">${S.lists.map((l) => {
-        const s = summaries[l.id];
-        const isExp = l.type === 'expenses';
-        let meta = 'Abrir';
-        if (s && isExp) {
-          meta = s.myBalance > 0 ? `Te deben ${money(s.myBalance / 100)}`
-            : s.myBalance < 0 ? `Debes ${money(-s.myBalance / 100)}` : 'Estás al día';
-        } else if (s) {
-          meta = s.pending ? `${s.pending} por comprar${s.pendingTotal ? ` · ${money(s.pendingTotal)}` : ''}` : 'Todo comprado';
-        }
-        return `
-          <li><a class="list-row" href="#/l/${esc(l.id)}">
-            <span class="list-icon">${isExp ? icon.wallet : icon.cart}</span>
-            <span class="list-text"><strong>${esc(l.name)}</strong><span class="muted">${esc(meta)}</span></span>
-            <span class="chev" aria-hidden="true">›</span>
-          </a></li>`;
-      }).join('')}</ul>` : `
-        <div class="empty">
-          <p>Aún no tienes listas ni grupos.</p>
-          <p class="muted">Elige una herramienta para empezar.</p>
-        </div>`}
+      ${S.lists.length ? '' : `<h2 class="section-title">Empieza con una herramienta</h2>${tools}`}
+
+      ${S.lists.length ? `
+        <div class="section-head">
+          <h2 class="section-title">Mis listas y grupos</h2>
+          ${S.store.mode === 'cloud' ? '<button class="link" data-act="join">Unirme con un enlace</button>' : ''}
+        </div>
+        ${S.lists.length > 2 || filtering ? `
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+            <input type="search" data-search="home" placeholder="Buscar listas y grupos" value="${esc(S.home.q)}" autocomplete="off" enterkeyhint="search" aria-label="Buscar listas y grupos">
+          </label>
+          <nav class="chips" aria-label="Filtrar">
+            ${[['all', 'Todas'], ['shopping', 'Compras'], ['expenses', 'Gastos'], ['pending', 'Pendientes']].map(([k, label]) => `
+              <button class="chip ${t === k ? 'on' : ''}" data-act="home-type" data-type="${k}">${label}</button>`).join('')}
+          </nav>` : ''}
+        ${filtered.length ? `<ul class="lists">${filtered.map(row).join('')}</ul>` : `
+          <div class="empty">
+            <p>${q ? `Nada coincide con “${esc(S.home.q)}”.` : 'No hay nada con ese filtro.'}</p>
+            <button class="link" data-act="home-clear">Quitar filtros</button>
+          </div>`}
+
+        <h2 class="section-title">Crear nueva</h2>
+        ${tools}` : ''}
     </main>`;
 }
 
@@ -231,9 +395,13 @@ function stopWatching() {
 }
 
 function openList(id, { force = false } = {}) {
+  stopHomeWatch();
   if (!force && S.view?.id === id && (S.unwatch || S.view.creating)) return renderList();
   stopWatching();
   S.filter = 'all';
+  S.q = '';
+  S.person = 'all';
+  S.period = 'all';
   const token = {};
   S.openToken = token;
   // Hasta que lleguen los datos reales solo se muestra el nombre (nunca contenido a medias).
@@ -321,10 +489,18 @@ const isOwner = () => S.store.mode === 'local' || S.view?.list?.owner === S.stor
 function saveSummary(id, snap) {
   const all = ls.get('mi.summaries', {});
   if (snap.list.type === 'expenses') {
-    all[id] = { myBalance: balances(snap.expenses).get(S.store.uid) || 0 };
+    all[id] = {
+      myBalance: balances(snap.expenses).get(S.store.uid) || 0,
+      count: snap.expenses.filter((e) => e.kind !== 'settlement').length,
+    };
   } else {
     const pending = snap.items.filter((i) => !i.bought);
-    all[id] = { pending: pending.length, pendingTotal: pending.reduce((s, i) => s + subtotal(i), 0) };
+    all[id] = {
+      pending: pending.length,
+      pendingTotal: pending.reduce((s, i) => s + subtotal(i), 0),
+      total: snap.items.length,
+      bought: snap.items.length - pending.length,
+    };
   }
   ls.set('mi.summaries', all);
 }
@@ -333,6 +509,12 @@ const isExpenses = () => S.view?.list?.type === 'expenses';
 const noun = () => (isExpenses() ? 'grupo' : 'lista');
 
 function renderList() {
+  const f = captureFocus();
+  paintList();
+  restoreFocus(f);
+}
+
+function paintList() {
   const v = S.view;
   if (!v) return;
 
@@ -373,15 +555,32 @@ function renderList() {
   const hasNoPlace = items.some((i) => !i.place);
   if (S.filter !== 'all' && !(S.filter === '' ? hasNoPlace : places.includes(S.filter))) S.filter = 'all';
 
-  const visible = items.filter((i) => (
+  // El lugar elegido define el resumen; la búsqueda solo filtra lo que se muestra.
+  const scoped = items.filter((i) => (
     S.filter === 'all' || (S.filter === '' ? !i.place : i.place === S.filter)
   ));
+  const q = norm(S.q);
+  const matches = (i) => !q || norm(i.name).includes(q) || norm(i.place).includes(q);
+  const visible = scoped.filter(matches);
+  const scopedPending = scoped.filter((i) => !i.bought);
+  const scopedBought = scoped.filter((i) => i.bought);
   const pending = visible.filter((i) => !i.bought);
   const bought = visible.filter((i) => i.bought);
-  const pendingTotal = pending.reduce((s, i) => s + subtotal(i), 0);
-  const boughtTotal = bought.reduce((s, i) => s + subtotal(i), 0);
-  const noPrice = pending.filter((i) => i.price == null).length;
-  const progress = visible.length ? Math.round((bought.length / visible.length) * 100) : 0;
+  const pendingTotal = scopedPending.reduce((s, i) => s + subtotal(i), 0);
+  const boughtTotal = scopedBought.reduce((s, i) => s + subtotal(i), 0);
+  const noPrice = scopedPending.filter((i) => i.price == null).length;
+  const progress = pctOf(scopedBought.length, scoped.length);
+
+  // Avance por lugar (sobre todos los productos de ese lugar).
+  const placeStats = new Map();
+  items.forEach((i) => {
+    const k = i.place || '';
+    const st = placeStats.get(k) || { total: 0, bought: 0 };
+    st.total++;
+    if (i.bought) st.bought++;
+    placeStats.set(k, st);
+  });
+  const statText = (k) => { const st = placeStats.get(k); return st ? `${st.bought}/${st.total}` : ''; };
 
   // Pendientes agrupados por lugar.
   const groups = new Map();
@@ -398,29 +597,32 @@ function renderList() {
   const chips = (places.length + (hasNoPlace ? 1 : 0)) > 1 ? `
     <nav class="chips" aria-label="Filtrar por lugar">
       <button class="chip ${S.filter === 'all' ? 'on' : ''}" data-act="filter" data-place="__all">Todos</button>
-      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${esc(p)}</button>`).join('')}
-      ${hasNoPlace ? `<button class="chip ${S.filter === '' ? 'on' : ''}" data-act="filter" data-place="">Sin lugar</button>` : ''}
+      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${esc(p)} <span class="chip-count">${statText(p)}</span></button>`).join('')}
+      ${hasNoPlace ? `<button class="chip ${S.filter === '' ? 'on' : ''}" data-act="filter" data-place="">Sin lugar <span class="chip-count">${statText('')}</span></button>` : ''}
     </nav>` : '';
 
   app.innerHTML = `
     ${listHeader(v.list.name, true)}
     <main class="content list-content">
       <section class="summary card">
-        <div class="summary-main">
-          <div>
-            <p class="eyebrow">Por comprar</p>
+        <div class="summary-ring">
+          ${ring(progress, 76)}
+          <div class="summary-ring-text">
+            <p class="eyebrow">${progress == null ? 'Sin productos' : progress === 100 ? '¡Completado!' : `${scopedBought.length} de ${scoped.length} comprados`}${S.filter !== 'all' ? ` · ${esc(S.filter || 'Sin lugar')}` : ''}</p>
             <p class="big">${money(pendingTotal)}</p>
-          </div>
-          <div class="summary-side">
-            <p><strong>${pending.length}</strong> ${pending.length === 1 ? 'producto' : 'productos'}</p>
-            ${bought.length ? `<p class="muted">${money(boughtTotal)} en el carrito</p>` : ''}
+            <p class="muted small">por comprar${scopedPending.length ? ` · ${scopedPending.length} ${scopedPending.length === 1 ? 'producto' : 'productos'}` : ''}${scopedBought.length ? ` · ${money(boughtTotal)} en el carrito` : ''}</p>
           </div>
         </div>
-        <div class="bar" role="progressbar" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100" aria-label="Progreso de compra"><span style="width:${progress}%"></span></div>
         ${noPrice ? `<p class="muted small">${noPrice} sin precio, no incluidos en el total</p>` : ''}
       </section>
 
       ${S.store.mode === 'cloud' ? membersRow(v.members) : ''}
+
+      ${items.length >= 6 || S.q ? `
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input type="search" data-search="items" placeholder="Buscar producto o lugar" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Buscar producto">
+        </label>` : ''}
 
       ${chips}
 
@@ -430,17 +632,23 @@ function renderList() {
           <p class="muted">Agrega lo que hay que comprar, el precio y dónde.</p>
         </div>` : ''}
 
+      ${items.length && q && !visible.length ? `
+        <div class="empty">
+          <p>Ningún producto coincide con “${esc(S.q)}”.</p>
+          <button class="link" data-act="clear-search">Borrar búsqueda</button>
+        </div>` : ''}
+
       ${groupKeys.map((k) => {
         const g = groups.get(k);
         const t = g.reduce((s, i) => s + subtotal(i), 0);
         return `
           <section class="group">
-            ${S.filter === 'all' ? `<h3 class="group-title">${icon.pin}<span>${esc(k || 'Sin lugar')}</span>${t ? `<span class="muted">${money(t)}</span>` : ''}</h3>` : ''}
+            ${S.filter === 'all' ? `<h3 class="group-title">${icon.pin}<span>${esc(k || 'Sin lugar')}</span><span class="group-progress">${ring(pctOf(placeStats.get(k).bought, placeStats.get(k).total), 18, false)}${statText(k)}</span>${t ? `<span class="muted">${money(t)}</span>` : ''}</h3>` : ''}
             <ul class="items">${g.map(itemRow).join('')}</ul>
           </section>`;
       }).join('')}
 
-      ${pending.length === 0 && bought.length > 0 ? '<p class="all-done">¡Listo! Ya tienen todo.</p>' : ''}
+      ${!q && pending.length === 0 && bought.length > 0 ? '<p class="all-done">¡Listo! Ya tienen todo.</p>' : ''}
 
       ${bought.length ? `
         <section class="group bought">
@@ -529,8 +737,39 @@ function renderExpenses() {
     .filter((uid) => memberIds.has(uid) || bal.get(uid))
     .sort((a, b) => (bal.get(b) || 0) - (bal.get(a) || 0));
 
+  // Filtros: búsqueda, persona y mes. Los saldos siempre se calculan con todo.
+  const months = [...new Set(v.expenses.map((e) => e.date.slice(0, 7)))].sort().reverse();
+  if (S.period !== 'all' && !months.includes(S.period)) S.period = 'all';
+  const filterPeople = personOptions(v, [...bal.keys()]);
+  if (S.person !== 'all' && !filterPeople.some((o) => o.uid === S.person)) S.person = 'all';
+  const q = norm(S.q);
+  const filtered = v.expenses.filter((e) => {
+    if (S.period !== 'all' && !e.date.startsWith(S.period)) return false;
+    if (S.person !== 'all' && e.paidBy !== S.person && !e.split.includes(S.person)) return false;
+    if (q) {
+      const hay = norm([e.description, names.get(e.paidBy), ...e.split.map((u) => names.get(u))].join(' '));
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const filtering = q || S.person !== 'all' || S.period !== 'all';
+  const filteredSpent = totalSpent(filtered);
+  const filteredMine = filtered.reduce((s, e) => s + myShare(e, me), 0);
+  const monthLabel = (ym) => {
+    const [y, m] = ym.split('-').map(Number);
+    const opts = { month: 'long' };
+    if (y !== new Date().getFullYear()) opts.year = 'numeric';
+    return new Intl.DateTimeFormat('es', opts).format(new Date(y, m - 1, 1));
+  };
+
+  // Widget "Quién pagó" (sobre los gastos filtrados, sin contar pagos entre miembros).
+  const paidBy = new Map();
+  filtered.filter((e) => e.kind !== 'settlement').forEach((e) => paidBy.set(e.paidBy, (paidBy.get(e.paidBy) || 0) + toCents(e.amount)));
+  const paidRows = [...paidBy.entries()].sort((a, b) => b[1] - a[1]);
+  const paidMax = paidRows[0]?.[1] || 1;
+
   // Gastos agrupados por fecha (más recientes primero).
-  const sorted = v.expenses.slice().sort((a, b) => (
+  const sorted = filtered.slice().sort((a, b) => (
     b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)
   ));
   const byDate = new Map();
@@ -631,11 +870,47 @@ function renderExpenses() {
           }).join('')}</ul>
         </section>` : ''}
 
+      ${paidRows.length && (v.members.length > 1 || paidRows.length > 1) ? `
+        <section class="group">
+          <h3 class="group-title">${icon.receipt}<span>Quién pagó${filtering ? ' (filtrado)' : ''}</span><span class="muted">${money(filteredSpent / 100)}</span></h3>
+          <div class="card bars">
+            ${paidRows.map(([uid, c]) => `
+              <div class="bar-row">
+                <span class="bar-name">${who(uid)}</span>
+                <span class="bar-track"><span class="bar-fill ${uid === me ? 'mine' : ''}" style="width:${Math.max(2, (c / paidMax) * 100)}%"></span></span>
+                <span class="bar-value">${money(c / 100)}<small>${pctOf(c, filteredSpent)}%</small></span>
+              </div>`).join('')}
+          </div>
+        </section>` : ''}
+
       ${!v.expenses.length ? `
         <div class="empty">
           <p>Aún no hay gastos.</p>
           <p class="muted">Agrega cada gasto con quién lo pagó y entre quiénes se divide. La app calcula quién le debe a quién.</p>
         </div>` : ''}
+
+      ${v.expenses.length >= 4 || filtering ? `
+        <h2 class="section-title">Gastos</h2>
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input type="search" data-search="expenses" placeholder="Buscar gasto o persona" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Buscar gasto">
+        </label>
+        ${filterPeople.length > 1 ? `
+          <nav class="chips" aria-label="Filtrar por persona">
+            <button class="chip ${S.person === 'all' ? 'on' : ''}" data-act="person" data-uid="all">Todos</button>
+            ${filterPeople.map((o) => `<button class="chip ${S.person === o.uid ? 'on' : ''}" data-act="person" data-uid="${esc(o.uid)}">${esc(o.uid === me ? 'Yo' : o.name)}</button>`).join('')}
+          </nav>` : ''}
+        ${months.length > 1 ? `
+          <nav class="chips" aria-label="Filtrar por mes">
+            <button class="chip ${S.period === 'all' ? 'on' : ''}" data-act="period" data-period="all">Todo</button>
+            ${months.map((m) => `<button class="chip ${S.period === m ? 'on' : ''}" data-act="period" data-period="${m}">${esc(monthLabel(m))}</button>`).join('')}
+          </nav>` : ''}
+        ${filtering ? `
+          <p class="filter-summary">
+            <span>${filtered.length} ${filtered.length === 1 ? 'movimiento' : 'movimientos'} · ${money(filteredSpent / 100)}${filteredMine ? ` · tu parte ${money(filteredMine / 100)}` : ''}</span>
+            <button class="link" data-act="clear-search">Quitar filtros</button>
+          </p>` : ''}
+        ${!filtered.length ? '<div class="empty"><p>Ningún gasto coincide con el filtro.</p></div>' : ''}` : ''}
 
       ${[...byDate.entries()].map(([d, list]) => `
         <section class="group">
@@ -678,7 +953,7 @@ function expenseSheet(e) {
       <div class="row">
         <label class="field">
           <span>Monto</span>
-          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${e ? esc(nf.format(e.amount)) : ''}">
+          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${e ? esc(nfIn.format(e.amount)) : ''}">
         </label>
         <label class="field">
           <span>Fecha</span>
@@ -793,7 +1068,7 @@ function settlementSheet(e, suggested = null) {
       <div class="row">
         <label class="field">
           <span>Monto</span>
-          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${amount != null ? esc(nf2.format(amount).replace(/,00$/, '')) : ''}">
+          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${amount != null ? esc(nfIn.format(amount)) : ''}">
         </label>
         <label class="field">
           <span>Fecha</span>
@@ -898,11 +1173,11 @@ function itemSheet(item) {
       <div class="row">
         <label class="field">
           <span>Cantidad</span>
-          <input name="qty" inputmode="decimal" autocomplete="off" value="${esc(item ? qtyText(item.qty ?? 1) : '1')}">
+          <input name="qty" inputmode="decimal" autocomplete="off" value="${esc(item ? nfIn.format(item.qty ?? 1) : '1')}">
         </label>
         <label class="field">
           <span>Precio por unidad</span>
-          <input name="price" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${item?.price != null ? esc(nf.format(item.price)) : ''}">
+          <input name="price" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${item?.price != null ? esc(nfIn.format(item.price)) : ''}">
         </label>
       </div>
       <label class="field">
@@ -1229,6 +1504,15 @@ app.addEventListener('click', async (e) => {
     S.filter = el.dataset.place === '__all' ? 'all' : el.dataset.place;
     renderList();
   }
+  if (act === 'person') { S.person = el.dataset.uid; renderList(); }
+  if (act === 'period') { S.period = el.dataset.period; renderList(); }
+  if (act === 'clear-search') { S.q = ''; S.person = 'all'; S.period = 'all'; renderList(); }
+  if (act === 'home-type') {
+    // Tocar el widget o el filtro activo lo desactiva.
+    S.home.type = S.home.type === el.dataset.type && el.classList.contains('widget') ? 'all' : el.dataset.type;
+    showHome();
+  }
+  if (act === 'home-clear') { S.home = { q: '', type: 'all' }; showHome(); }
   if (act === 'edit') {
     const item = v?.items.find((i) => i.id === el.dataset.id);
     if (item) itemSheet(item);
@@ -1246,6 +1530,13 @@ app.addEventListener('click', async (e) => {
     S.installPrompt = null;
     showHome();
   }
+});
+
+// Buscadores: se filtra mientras se escribe.
+app.addEventListener('input', (e) => {
+  const key = e.target.dataset?.search;
+  if (!key) return;
+  if (key === 'home') { S.home.q = e.target.value; showHome(); } else { S.q = e.target.value; renderList(); }
 });
 
 window.addEventListener('beforeinstallprompt', (e) => {

@@ -9,7 +9,17 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 
 ## Qué hace
 
+### Inicio
+
+- **Widgets de resumen:** cuánto falta comprar en todas las listas, con el porcentaje completado, y tu saldo total en los grupos de gastos. Tocar un widget filtra las listas de ese tipo.
+- Cada lista muestra un **anillo con su porcentaje completado**; cada grupo, si te deben o debes.
+- Se actualiza en vivo: si alguien marca un producto, el porcentaje cambia sin recargar.
+- **Buscador** por nombre (sin importar tildes ni mayúsculas) y filtros: Todas, Compras, Gastos y Pendientes.
+
 ### Lista de compras
+
+- Anillo de **porcentaje completado** ("2 de 6 comprados") y avance por lugar ("Feria 1/3").
+- Buscador de productos o lugares.
 
 - Crear listas de compras e invitar a otras personas con un enlace. Solo los miembros pueden ver la lista; el creador puede quitar miembros.
 - Ver los cambios de los demás en tiempo real.
@@ -25,6 +35,8 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 - Crear un grupo (un viaje, la casa, una salida) e invitar a sus integrantes con un enlace.
 - Cargar cada gasto con descripción, monto, fecha, quién pagó y entre quiénes se divide en partes iguales.
 - Ver el saldo de cada persona: cuánto le deben o cuánto debe.
+- Gráfico **Quién pagó**: cuánto puso cada persona y qué porcentaje del total.
+- Filtros por **persona** (lo que pagó o en lo que participa), por **mes** y buscador por descripción. Muestra el total de lo filtrado y tu parte.
 - **Para quedar a mano:** la app sugiere la menor cantidad de pagos posible para que todos queden en cero. Con **Pagado** se registra el pago y los saldos se actualizan.
 - También se pueden registrar pagos sueltos desde el menú (⋯ → Registrar un pago).
 - Las cuentas se hacen en centavos, así que nunca se pierde ni sobra un centavo al dividir.
