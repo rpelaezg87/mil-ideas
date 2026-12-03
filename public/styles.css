@@ -602,3 +602,8 @@ body.sheet-open #toast.show { transform: translate(-50%, 0); }
 @media (prefers-color-scheme: dark) {
   .chip.toggle.on { background: #2f2716; color: #f0d79c; border-color: #6b5422; }
 }
+
+.join-card { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 12px; text-align: left; }
+.join-card:active { transform: scale(0.98); }
+.join-card .tool-icon { margin: 0; flex: none; }
+.join-card .w-text { flex: 1; }

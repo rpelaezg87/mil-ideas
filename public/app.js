@@ -387,7 +387,17 @@ function renderHome() {
             </button>` : ''}
         </div>` : ''}
 
-      ${S.lists.length ? '' : `<h2 class="section-title">Empieza con una herramienta</h2>${tools}`}
+      ${S.lists.length ? '' : `
+        ${S.store.mode === 'cloud' ? `
+          <button class="card join-card" data-act="join">
+            <span class="tool-icon">${icon.share}</span>
+            <span class="w-text">
+              <strong>¿Te invitaron a una lista?</strong>
+              <span class="muted small">Unirme con el enlace que me enviaron</span>
+            </span>
+            <span class="chev" aria-hidden="true">›</span>
+          </button>` : ''}
+        <h2 class="section-title">Empieza con una herramienta</h2>${tools}`}
 
       ${S.lists.length ? `
         <div class="section-head">
