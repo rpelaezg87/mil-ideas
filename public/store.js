@@ -5,7 +5,7 @@
 //
 // Interfaz:
 //   mode, uid
-//   createList(id, name, myName, type)   type: 'shopping' | 'expenses' | 'tasks'
+//   createList(id, name, myName, type, avatar)   type: 'shopping' | 'expenses' | 'tasks'
 //   renameList(id, name)
 //   watchList(id, cb) -> unsubscribe
 //       cb({ list, items, expenses, tasks, members, missing, denied, fromCache })
@@ -20,14 +20,7 @@
 //   removeMember(listId, uid)            quitar a alguien y cambiar el enlace (solo creador)
 //   resetInvite(listId)                  cambiar el enlace (solo creador)
 //   deleteList(listId, { items, expenses, tasks, members })   eliminar para todos (solo creador; ids)
-//   setMyName(listId, name)
-// Solo en la nube (cuenta para usar las mismas listas en otro teléfono o navegador):
-//   account() -> { email } | null           null = usuario anónimo
-//   linkAccount(email, pass)                 guardar este usuario con correo (mismo uid)
-//   signIn(email, pass)                      entrar a una cuenta existente (cambia el uid)
-//   signOut() / resetPassword(email)
-//   watchProfile(cb) -> unsubscribe          cb({ name, lists } | null)
-//   saveProfile({ name, lists })
+//   setMyName(listId, name, avatar)      avatar: clave de animalito ('fox', 'panda'…) o ''
 
 import { firebaseConfig, emulator } from './config.js';
 
@@ -87,7 +80,7 @@ function localStore() {
   return {
     mode: 'local',
     uid,
-    async createList(id, name, myName, type = 'shopping') {
+    async createList(id, name, myName, type = 'shopping', avatar = '') {
       const now = Date.now();
       localStorage.setItem(key(id), JSON.stringify({
         list: { id, name, type, owner: uid, createdBy: myName, createdAt: now, updatedAt: now },
@@ -157,10 +150,7 @@ async function cloudStore(config) {
     import(`${FB}/firebase-auth.js`),
     import(`${FB}/firebase-firestore.js`),
   ]);
-  const {
-    getAuth, signInAnonymously, connectAuthEmulator,
-    EmailAuthProvider, linkWithCredential, signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
-  } = auth;
+  const { getAuth, signInAnonymously, connectAuthEmulator } = auth;
   const {
     initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
     doc, collection, setDoc, deleteDoc, onSnapshot, writeBatch,
@@ -189,7 +179,6 @@ async function cloudStore(config) {
   const membersCol = (listId) => collection(db, 'lists', listId, 'members');
   const expenseRef = (listId, expenseId) => doc(db, 'lists', listId, 'expenses', expenseId);
   const taskRef = (listId, taskId) => doc(db, 'lists', listId, 'tasks', taskId);
-  const profileRef = () => doc(db, 'users', uid);
   const contentCol = (listId, coll) => collection(db, 'lists', listId, coll);
 
   // Sin conexión, las promesas de escritura no se resuelven hasta que vuelve la señal,
@@ -208,14 +197,14 @@ async function cloudStore(config) {
   return {
     mode: 'cloud',
     uid,
-    async createList(id, name, myName, type = 'shopping') {
+    async createList(id, name, myName, type = 'shopping', avatar = '') {
       const now = Date.now();
       const code = newId(12);
       const b = writeBatch(db);
       b.set(listRef(id), {
         name, type, owner: uid, inviteCode: code, createdBy: myName, createdAt: now, updatedAt: now,
       });
-      b.set(memberRef(id, uid), { name: myName, code, joinedAt: now });
+      b.set(memberRef(id, uid), { name: myName, code, joinedAt: now, ...(avatar ? { avatar } : {}) });
       const p = b.commit();
       fire(p);
       return p; // sin conexión no se resuelve hasta que vuelva la señal
@@ -272,7 +261,7 @@ async function cloudStore(config) {
         out();
       }, onErr));
       unsubs.push(onSnapshot(membersCol(id), { includeMetadataChanges: true }, (s) => {
-        members = s.docs.map((d) => ({ uid: d.id, name: d.data().name, joinedAt: d.data().joinedAt }));
+        members = s.docs.map((d) => ({ uid: d.id, name: d.data().name, avatar: d.data().avatar || '', joinedAt: d.data().joinedAt }));
         cacheFlags.members = s.metadata.fromCache;
         out();
       }, onErr));
@@ -302,9 +291,9 @@ async function cloudStore(config) {
     async clearDone(listId, ids) {
       batches(ids.map((taskId) => (b) => b.delete(taskRef(listId, taskId))));
     },
-    async join(listId, code, myName) {
+    async join(listId, code, myName, avatar = '') {
       // Se espera la confirmación del servidor: si el código no es válido, falla acá.
-      await setDoc(memberRef(listId, uid), { name: myName, code, joinedAt: Date.now() });
+      await setDoc(memberRef(listId, uid), { name: myName, code, joinedAt: Date.now(), ...(avatar ? { avatar } : {}) });
     },
     async leave(listId) {
       fire(deleteDoc(memberRef(listId, uid)));
@@ -330,32 +319,8 @@ async function cloudStore(config) {
       b.delete(listRef(listId));
       fire(b.commit());
     },
-    async setMyName(listId, name) {
-      fire(setDoc(memberRef(listId, uid), { name }, { merge: true }));
-    },
-
-    account() {
-      const u = a.currentUser;
-      return u && !u.isAnonymous ? { email: u.email } : null;
-    },
-    async linkAccount(email, pass) {
-      await linkWithCredential(a.currentUser, EmailAuthProvider.credential(email, pass));
-    },
-    async signIn(email, pass) {
-      await signInWithEmailAndPassword(a, email, pass);
-    },
-    async signOut() {
-      await signOut(a);
-    },
-    async resetPassword(email) {
-      await sendPasswordResetEmail(a, email);
-    },
-    watchProfile(cb) {
-      return onSnapshot(profileRef(), (s) => cb(s.exists() ? s.data() : null), (err) => console.error(err));
-    },
-    saveProfile({ name, lists }) {
-      const clean = lists.slice(0, 300).map((l) => ({ id: l.id, name: String(l.name || 'Lista').slice(0, 80), type: l.type || 'shopping' }));
-      fire(setDoc(profileRef(), { name, lists: clean, updatedAt: Date.now() }));
+    async setMyName(listId, name, avatar = '') {
+      fire(setDoc(memberRef(listId, uid), { name, ...(avatar ? { avatar } : {}) }, { merge: true }));
     },
   };
 }

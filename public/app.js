@@ -49,7 +49,6 @@ function toast(msg) {
 }
 
 const icon = {
-  user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
@@ -71,6 +70,7 @@ const icon = {
 const S = {
   store: null,
   me: ls.get('mi.me', ''),
+  avatar: ls.get('mi.avatar', ''),
   lists: ls.get('mi.lists', []), // [{ id, name }] listas a las que pertenezco
   view: null, // { id, list, items, missing, fromCache }
   unwatch: null,
@@ -80,15 +80,7 @@ const S = {
   openToken: null,
 };
 
-const saveLists = () => {
-  ls.set('mi.lists', S.lists);
-  saveProfile();
-};
-// Con cuenta, el nombre y las listas se guardan también en la nube.
-function saveProfile() {
-  if (S.store?.mode !== 'cloud' || !S.store.account()) return;
-  S.store.saveProfile({ name: S.me, lists: S.lists });
-}
+const saveLists = () => ls.set('mi.lists', S.lists);
 const knownPlaces = () => ls.get('mi.places', []);
 function rememberPlace(p) {
   if (!p) return;
@@ -176,6 +168,7 @@ function showOpenInApp(url, invite, code) {
 function showWelcome() {
   stopWatching();
   stopHomeWatch();
+  let pick = S.avatar || randomAvatar();
   app.innerHTML = `
     <main class="welcome">
       <img src="icons/icon-192.png" alt="" class="welcome-logo" width="72" height="72">
@@ -186,20 +179,21 @@ function showWelcome() {
           <span>¿Cómo te llamas?</span>
           <input name="me" required maxlength="40" autocomplete="given-name" placeholder="Tu nombre" enterkeyhint="go">
         </label>
+        <div class="field"><span>Elige tu avatar</span>${avatarPicker(pick)}</div>
         <button class="btn primary block" type="submit">Empezar</button>
       </form>
       <p class="hint">Tu nombre aparece junto a lo que agregas a una lista compartida.</p>
-      ${S.store?.mode === 'cloud' ? `
-        <p class="have-account">¿Ya usas Mil Ideas en otro teléfono o en la app?
-          <button class="link" data-act="sign-in">Entrar con mi cuenta</button></p>` : ''}
     </main>`;
   const form = $('#welcome-form');
+  mountAvatarPicker(form, (k) => { pick = k; });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const me = form.me.value.trim().slice(0, 40);
     if (!me) return;
     S.me = me;
+    S.avatar = pick;
     ls.set('mi.me', me);
+    ls.set('mi.avatar', pick);
     route();
   });
 }
@@ -396,7 +390,7 @@ function renderHome() {
       </div>
       <div class="row">
         ${S.installPrompt ? '<button class="btn small" data-act="install">Instalar</button>' : ''}
-        ${S.store.mode === 'cloud' ? `<button class="icon-btn" data-act="account" aria-label="Mi cuenta">${icon.user}</button>` : ''}
+        <button class="me-btn" data-act="profile" aria-label="Tu nombre y avatar">${avatarFor(S.me, S.avatar, 'big')}</button>
       </div>
     </header>
     <main class="content">
@@ -529,9 +523,9 @@ function startWatching(id) {
       upsertMyList(id, snap.list.name, snap.list.type);
       saveSummary(id, snap);
       if (!snap.fromCache) ls.del(`mi.invite.${id}`);
-      // Mantener mi nombre al día en la lista de miembros.
+      // Mantener mi nombre y mi avatar al día en la lista de miembros.
       const mine = snap.members.find((m) => m.uid === S.store.uid);
-      if (mine && mine.name !== S.me && !snap.fromCache) S.store.setMyName(id, S.me);
+      if (S.store.mode === 'cloud' && mine && (mine.name !== S.me || (S.avatar && mine.avatar !== S.avatar)) && !snap.fromCache) S.store.setMyName(id, S.me, S.avatar);
     }
     renderList();
   });
@@ -559,7 +553,7 @@ async function onDenied(id) {
   S.view = { id, list: null, items: [], members: [], joining: true };
   renderList();
   try {
-    await S.store.join(id, code, S.me);
+    await S.store.join(id, code, S.me, S.avatar);
     ls.del(`mi.invite.${id}`);
     toast('¡Listo, te uniste!');
     if (S.view?.id === id) openList(id, { force: true });
@@ -758,11 +752,51 @@ function paintList() {
 
 const initials = (name) => (name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
+// Avatares de animalitos: clave guardada -> emoji y color de fondo.
+const AVATARS = {
+  fox: ['🦊', '#ffe0cc'], panda: ['🐼', '#e6e6e6'], koala: ['🐨', '#dfe6ee'], lion: ['🦁', '#ffeab8'],
+  frog: ['🐸', '#d7f0c8'], octopus: ['🐙', '#ffd6e0'], cat: ['🐱', '#fff0c7'], dog: ['🐶', '#f1e2d0'],
+  rabbit: ['🐰', '#f6e1ef'], bear: ['🐻', '#ecdccb'], tiger: ['🐯', '#ffe3b8'], penguin: ['🐧', '#d9e9f7'],
+  owl: ['🦉', '#eadfd3'], unicorn: ['🦄', '#eee0fb'], monkey: ['🐵', '#f3e3cf'], chick: ['🐥', '#fff4bf'],
+  whale: ['🐳', '#d3ecf8'], turtle: ['🐢', '#d8efd9'], hedgehog: ['🦔', '#eee4d8'], pig: ['🐷', '#ffe0e6'],
+};
+const AVATAR_KEYS = Object.keys(AVATARS);
+const randomAvatar = () => AVATAR_KEYS[Math.floor(Math.random() * AVATAR_KEYS.length)];
+
+// Avatar de una persona: su animalito o, si no eligió, sus iniciales.
+function avatarFor(name, key, cls = '') {
+  const a = AVATARS[key];
+  if (a) return `<span class="avatar animal ${cls}" style="--av:${a[1]}" title="${esc(name || '')}">${a[0]}</span>`;
+  return `<span class="avatar ${cls}" title="${esc(name || '')}">${esc(initials(name))}</span>`;
+}
+// Avatar de un miembro de la lista abierta (el mío sale de este teléfono).
+function memberAvatar(uid, name, cls = '') {
+  if (uid === S.store.uid) return avatarFor(S.me, S.avatar, cls);
+  const m = S.view?.members?.find((x) => x.uid === uid);
+  return avatarFor(m?.name || name, m?.avatar, cls);
+}
+
+function avatarPicker(chosen) {
+  return `
+    <div class="avatar-picker" role="radiogroup" aria-label="Elige tu avatar">
+      ${AVATAR_KEYS.map((k) => `
+        <button type="button" role="radio" aria-checked="${k === chosen}" class="pick ${k === chosen ? 'on' : ''}" data-avatar="${k}" style="--av:${AVATARS[k][1]}">${AVATARS[k][0]}</button>`).join('')}
+    </div>`;
+}
+function mountAvatarPicker(root, onPick) {
+  root.querySelectorAll('[data-avatar]').forEach((b) => b.addEventListener('click', () => {
+    root.querySelectorAll('[data-avatar]').forEach((x) => { x.classList.remove('on'); x.setAttribute('aria-checked', 'false'); });
+    b.classList.add('on');
+    b.setAttribute('aria-checked', 'true');
+    onPick(b.dataset.avatar);
+  }));
+}
+
 function membersRow(members) {
   const shown = members.slice().sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)).slice(0, 5);
   return `
     <button class="members-row" data-act="members">
-      <span class="avatars">${shown.map((m) => `<span class="avatar" title="${esc(m.name)}">${esc(initials(m.name))}</span>`).join('')}</span>
+      <span class="avatars">${shown.map((m) => memberAvatar(m.uid, m.name)).join('')}</span>
       <span class="members-text">${members.length === 1 ? 'Solo tú' : `${members.length} miembros`}</span>
       <span class="link">${members.length === 1 ? 'Invitar' : 'Ver'}</span>
     </button>`;
@@ -851,7 +885,7 @@ function renderTasks() {
           <span class="item-name">${x.important && !x.done ? `<span class="star">${icon.star}</span>` : ''}${esc(x.title)}</span>
           ${meta.length ? `<span class="item-meta">${meta.join(' · ')}</span>` : ''}
         </button>
-        ${x.assignee && !x.done ? `<span class="avatar ${x.assignee === me ? 'me' : ''}" title="${esc(assigneeName(x))}">${esc(initials(x.assignee === me ? S.me : assigneeName(x)))}</span>` : ''}
+        ${x.assignee && !x.done ? memberAvatar(x.assignee, assigneeName(x), x.assignee === me ? 'me' : '') : ''}
       </li>`;
   };
 
@@ -1194,7 +1228,7 @@ function renderExpenses() {
             const c = bal.get(uid) || 0;
             return `
               <li class="item">
-                <span class="avatar">${esc(initials(uid === me ? S.me : names.get(uid)))}</span>
+                ${memberAvatar(uid, names.get(uid))}
                 <span class="item-body static"><span class="item-name">${who(uid)}</span></span>
                 <span class="item-price ${c > 0 ? 'pos' : c < 0 ? 'neg' : 'muted'}">${c > 0 ? `+${money(c / 100)}` : c < 0 ? `−${money(-c / 100)}` : 'al día'}</span>
               </li>`;
@@ -1614,7 +1648,7 @@ function menuSheet() {
       <button data-m="members">Miembros (${v.members.length})</button>` : ''}
       ${boughtCount ? `<button data-m="clear">Quitar comprados (${boughtCount})</button>` : ''}
       ${isTasks() && v.tasks.some((x) => x.done) ? `<button data-m="clear-done">Quitar hechas (${v.tasks.filter((x) => x.done).length})</button>` : ''}
-      <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
+      <button data-m="me">Tu nombre y avatar</button>
       ${isOwner()
     ? `<button data-m="delete" class="danger">Eliminar ${noun()} para todos</button>`
     : `<button data-m="leave" class="danger">Salir de ${isExpenses() ? 'este grupo' : 'esta lista'}</button>`}
@@ -1623,11 +1657,11 @@ function menuSheet() {
     sheet.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
       const m = b.dataset.m;
       closeSheet(true);
-      if (m === 'rename') renameSheet();
+      if (m === 'rename') renaprofileSheet();
       if (m === 'share') shareSheet();
       if (m === 'clear') clearBought();
       if (m === 'clear-done') clearDone();
-      if (m === 'me') meSheet();
+      if (m === 'me') profileSheet();
       if (m === 'members') membersSheet();
       if (m === 'settle') settlementSheet(null);
       if (m === 'leave') leaveList();
@@ -1649,7 +1683,7 @@ function membersSheet() {
       <ul class="member-list">
         ${members.map((m) => `
           <li>
-            <span class="avatar">${esc(initials(m.name))}</span>
+            ${memberAvatar(m.uid, m.name)}
             <span class="member-name">${esc(m.name)}${m.uid === S.store.uid ? ' <span class="muted">(tú)</span>' : ''}
               ${m.uid === ownerUid ? '<span class="badge">Creador</span>' : ''}</span>
             ${owner && m.uid !== S.store.uid ? `<button class="link danger" data-remove="${esc(m.uid)}" data-name="${esc(m.name)}">Quitar</button>` : ''}
@@ -1704,25 +1738,12 @@ function textSheet({ title, label, value, placeholder, max, submit, onSave }) {
   });
 }
 
-function renameSheet() {
+function renaprofileSheet() {
   const v = S.view;
   textSheet({
     title: 'Nombre de la lista', label: 'Nombre', value: v.list.name, placeholder: 'Ej: Compras de la semana',
     max: 80, submit: 'Guardar',
     onSave: (name) => { S.store.renameList(v.id, name); upsertMyList(v.id, name); },
-  });
-}
-
-function meSheet() {
-  textSheet({
-    title: 'Tu nombre', label: 'Nombre', value: S.me, placeholder: 'Tu nombre', max: 40, submit: 'Guardar',
-    onSave: (name) => {
-      S.me = name;
-      ls.set('mi.me', name);
-      saveProfile();
-      if (S.store.mode === 'cloud') S.lists.forEach((l) => S.store.setMyName(l.id, name));
-      route();
-    },
   });
 }
 
@@ -1740,7 +1761,7 @@ function newListSheet(type = 'shopping') {
       const id = newId(12);
       // Se abre enseguida mostrando "Creando…"; openList espera la confirmación del servidor.
       // Sin conexión, la lista queda guardada en el teléfono y se envía después.
-      const p = Promise.resolve(S.store.createList(id, name, S.me, type)).catch(() => {});
+      const p = Promise.resolve(S.store.createList(id, name, S.me, type, S.avatar)).catch(() => {});
       S.creating.set(id, p);
       p.finally(() => S.creating.delete(id));
       upsertMyList(id, name, type);
@@ -1850,157 +1871,42 @@ function deleteList() {
   toast(isExp ? 'Grupo eliminado' : 'Lista eliminada');
 }
 
-/* ------------------------------------------------------------------ cuenta --- */
+/* ------------------------------------------------------- nombre y avatar --- */
 
-const AUTH_ERRORS = {
-  'auth/email-already-in-use': 'Ese correo ya tiene una cuenta. Usa “Entrar” en lugar de crearla.',
-  'auth/credential-already-in-use': 'Ese correo ya tiene una cuenta. Usa “Entrar” en lugar de crearla.',
-  'auth/invalid-credential': 'Correo o contraseña incorrectos.',
-  'auth/wrong-password': 'Correo o contraseña incorrectos.',
-  'auth/user-not-found': 'No hay ninguna cuenta con ese correo.',
-  'auth/invalid-email': 'Ese correo no parece válido.',
-  'auth/weak-password': 'La contraseña debe tener al menos 6 caracteres.',
-  'auth/too-many-requests': 'Demasiados intentos. Espera un momento y vuelve a probar.',
-  'auth/network-request-failed': 'Sin conexión. Inténtalo cuando tengas señal.',
-  'auth/operation-not-allowed': 'Las cuentas con correo aún no están activadas en Firebase.',
-};
-const authError = (err) => AUTH_ERRORS[err?.code] || 'No se pudo completar. Inténtalo de nuevo.';
-
-function credentialsForm(submit, extra = '') {
-  return `
-    <label class="field"><span>Correo</span>
-      <input name="email" type="email" required maxlength="120" autocomplete="email" inputmode="email" autocapitalize="off" placeholder="tu@correo.com"></label>
-    <label class="field"><span>Contraseña</span>
-      <input name="pass" type="password" required minlength="6" maxlength="100" autocomplete="${submit === 'Entrar' ? 'current-password' : 'new-password'}" placeholder="Al menos 6 caracteres"></label>
-    <p class="form-error"></p>
-    ${extra}
-    <div class="actions">
-      <button type="button" class="btn" data-close>Cancelar</button>
-      <button type="submit" class="btn primary">${submit}</button>
-    </div>`;
-}
-
-function mountCredentials(sheet, action) {
-  const form = $('form', sheet);
-  const errEl = $('.form-error', sheet);
-  const btn = $('button[type=submit]', sheet);
-  setTimeout(() => form.email.focus(), 60);
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    errEl.textContent = '';
-    btn.disabled = true;
-    try {
-      await action(form.email.value.trim(), form.pass.value);
-    } catch (err) {
-      console.warn(err);
-      errEl.textContent = authError(err);
-      btn.disabled = false;
-    }
-  });
-  return form;
-}
-
-function accountSheet() {
-  const acc = S.store.account();
-  if (acc) {
-    openSheet(`
-      <div class="sheet-form">
-        <h2>Mi cuenta</h2>
-        <p>Entraste como <strong>${esc(acc.email)}</strong>.</p>
-        <p class="hint">Tus listas y tu nombre se guardan en tu cuenta. Para verlos en otro teléfono, en Safari o en la app instalada, toca “Entrar con mi cuenta” y usa este correo.</p>
-        <div class="menu">
-          <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
-          <button data-m="out" class="danger">Cerrar sesión en este teléfono</button>
-        </div>
-      </div>`, (sheet) => {
-      $('[data-m=me]', sheet).addEventListener('click', meSheet);
-      $('[data-m=out]', sheet).addEventListener('click', async () => {
-        if (!confirm('¿Cerrar sesión? Tus listas siguen en tu cuenta y vuelven al entrar de nuevo.')) return;
-        await S.store.signOut().catch(() => {});
-        resetDevice();
-      });
-    });
-    return;
-  }
+function profileSheet() {
+  let chosen = S.avatar;
   openSheet(`
     <form class="sheet-form">
-      <h2>Guarda tu cuenta</h2>
-      <p class="hint">Así eres la misma persona en otro teléfono, en Safari o en la app instalada, y no pierdes tus listas si cambias de teléfono. Solo necesitas un correo y una contraseña.</p>
-      ${credentialsForm('Guardar cuenta', `
-        <p class="hint">¿Ya tienes cuenta? <button type="button" class="link" data-signin>Entrar con mi cuenta</button></p>
-        <button type="button" class="link" data-m="me">Cambiar mi nombre (${esc(S.me)})</button>`)}
+      <h2>Tu nombre y avatar</h2>
+      <label class="field">
+        <span>Nombre</span>
+        <input name="v" required maxlength="40" autocomplete="given-name" value="${esc(S.me)}" placeholder="Tu nombre" enterkeyhint="done">
+      </label>
+      <div class="field"><span>Avatar</span>${avatarPicker(chosen)}</div>
+      <div class="actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary">Guardar</button>
+      </div>
     </form>`, (sheet) => {
-    $('[data-signin]', sheet).addEventListener('click', signInSheet);
-    $('[data-m=me]', sheet).addEventListener('click', meSheet);
-    mountCredentials(sheet, async (email, pass) => {
-      await S.store.linkAccount(email, pass);
-      saveProfile();
-      syncProfile();
-      closeSheet();
-      toast('Cuenta guardada');
-      showHome();
+    const form = $('form', sheet);
+    mountAvatarPicker(sheet, (k) => { chosen = k; });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = form.v.value.trim().slice(0, 40);
+      if (!name) return;
+      closeSheet(true);
+      setMe(name, chosen);
     });
   });
 }
 
-function signInSheet() {
-  const losing = S.lists.length && !S.store.account();
-  openSheet(`
-    <form class="sheet-form">
-      <h2>Entrar con mi cuenta</h2>
-      <p class="hint">Usa el correo y la contraseña con los que guardaste tu cuenta.</p>
-      ${losing ? `<p class="warn-text">Tienes ${S.lists.length === 1 ? '1 lista' : `${S.lists.length} listas`} en este teléfono: las que no estén en tu cuenta dejarán de verse aquí. Si quieres conservarlas, mejor toca “Guardar cuenta” en lugar de entrar.</p>` : ''}
-      ${credentialsForm('Entrar', '<button type="button" class="link" data-reset>Olvidé mi contraseña</button>')}
-    </form>`, (sheet) => {
-    const form = mountCredentials(sheet, async (email, pass) => {
-      await S.store.signIn(email, pass);
-      resetDevice();
-    });
-    $('[data-reset]', sheet).addEventListener('click', async () => {
-      const email = form.email.value.trim();
-      if (!email) { form.email.focus(); toast('Escribe tu correo primero'); return; }
-      try {
-        await S.store.resetPassword(email);
-        toast('Te enviamos un correo para cambiar la contraseña');
-      } catch (err) { toast(authError(err)); }
-    });
-  });
-}
-
-// Al entrar o salir de una cuenta cambia el usuario: se borra lo guardado en este
-// teléfono y se vuelve a cargar (con cuenta, el nombre y las listas llegan de la nube).
-function resetDevice() {
-  const keep = location.hash.startsWith('#/l/') ? location.hash : '';
-  Object.keys(localStorage).filter((k) => k.startsWith('mi.') && !k.startsWith('mi.invite.') && k !== 'mi.places' && k !== 'mi.hideIOSHint')
-    .forEach((k) => localStorage.removeItem(k));
-  location.replace(`${location.pathname}${keep}`);
-}
-
-// Con cuenta: el nombre y las listas se mantienen al día desde la nube.
-function syncProfile() {
-  if (S.store.mode !== 'cloud' || !S.store.account() || S.profileWatch) return Promise.resolve();
-  return new Promise((resolve) => {
-    let first = true;
-    const timer = setTimeout(() => { first = false; resolve(); }, 5000);
-    S.profileWatch = S.store.watchProfile((p) => {
-      if (!p) {
-        saveProfile(); // cuenta recién creada desde otra versión: subir lo de este teléfono
-      } else {
-        // Al abrir, las listas de este teléfono que la cuenta todavía no tiene se suman.
-        const remote = p.lists || [];
-        const ids = new Set(remote.map((l) => l.id));
-        const extra = first ? S.lists.filter((l) => !ids.has(l.id)) : [];
-        const merged = [...remote, ...extra];
-        const changed = JSON.stringify(merged) !== JSON.stringify(S.lists) || (p.name && p.name !== S.me);
-        S.lists = merged;
-        ls.set('mi.lists', S.lists);
-        if (p.name) { S.me = p.name; ls.set('mi.me', p.name); }
-        if (extra.length) saveProfile();
-        if (changed && !first && S.me && !location.hash.startsWith('#/l/')) showHome();
-      }
-      if (first) { first = false; clearTimeout(timer); resolve(); }
-    });
-  });
+function setMe(name, avatar) {
+  S.me = name;
+  S.avatar = avatar;
+  ls.set('mi.me', name);
+  ls.set('mi.avatar', avatar);
+  if (S.store.mode === 'cloud') S.lists.forEach((l) => S.store.setMyName(l.id, name, avatar));
+  route();
 }
 
 /* ---------------------------------------------------------------- eventos --- */
@@ -2014,8 +1920,7 @@ app.addEventListener('click', async (e) => {
   if (act === 'home') go('#/');
   if (act === 'new-list') newListSheet(el.dataset.type);
   if (act === 'join') joinSheet();
-  if (act === 'account') accountSheet();
-  if (act === 'sign-in') signInSheet();
+  if (act === 'profile') profileSheet();
   if (act === 'add') { if (isExpenses()) expenseSheet(null); else if (isTasks()) taskSheet(null); else itemSheet(null); }
   if (act === 'task-filter') { S.taskFilter = el.dataset.f; renderList(); }
   if (act === 'clear-done') clearDone();
@@ -2040,7 +1945,7 @@ app.addEventListener('click', async (e) => {
   }
   if (act === 'share') shareSheet();
   if (act === 'menu') menuSheet();
-  if (act === 'rename') renameSheet();
+  if (act === 'rename') renaprofileSheet();
   if (act === 'clear-bought') clearBought();
   if (act === 'forget') { forgetList(v.id); go('#/'); }
   if (act === 'members') membersSheet();
@@ -2120,7 +2025,6 @@ async function start() {
       </main>`;
     return;
   }
-  await syncProfile();
   route();
 }
 

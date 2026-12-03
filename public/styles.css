@@ -608,13 +608,25 @@ body.sheet-open #toast.show { transform: translate(-50%, 0); }
 .join-card .tool-icon { margin: 0; flex: none; }
 .join-card .w-text { flex: 1; }
 
-/* --- cuenta e invitaciones en Safari --- */
+/* --- invitaciones en Safari y avatares --- */
 .topbar.home .row { align-items: center; }
-.have-account { margin-top: 28px; font-size: 14px; color: var(--muted); }
-.have-account .link { display: block; margin: 4px auto 0; font-size: 16px; }
-.warn-text { font-size: 14px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 10px 12px; }
-.sheet-form .link { align-self: flex-start; }
 .steps { text-align: left; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
 .hidden { display: none !important; }
 .paste-row { display: flex; gap: 8px; align-items: center; }
 .paste-row input { flex: 1; min-width: 0; }
+
+.avatar.animal { background: var(--av); font-size: 17px; line-height: 1; }
+.member-list .avatar.animal { font-size: 21px; }
+.task .avatar.animal { font-size: 15px; }
+.task .avatar.animal.me { background: var(--av); box-shadow: 0 0 0 2px var(--accent); }
+.avatar.big { width: 44px; height: 44px; font-size: 16px; }
+.avatar.animal.big { font-size: 26px; }
+.me-btn { border-radius: 50%; padding: 0; }
+.me-btn:active { transform: scale(0.94); }
+.avatar-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 8px; margin-top: 6px; }
+.avatar-picker .pick {
+  aspect-ratio: 1; border-radius: 50%; background: var(--av); font-size: 26px; line-height: 1;
+  display: grid; place-items: center; border: 3px solid transparent; transition: transform 0.12s var(--ease-out);
+}
+.avatar-picker .pick:active { transform: scale(0.92); }
+.avatar-picker .pick.on { border-color: var(--accent); transform: scale(1.06); }

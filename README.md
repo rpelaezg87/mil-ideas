@@ -16,6 +16,7 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 - Cada lista muestra un **anillo con su porcentaje completado**; cada grupo, si te deben o debes.
 - Se actualiza en vivo: si alguien marca un producto, el porcentaje cambia sin recargar.
 - **Buscador** por nombre (sin importar tildes ni mayúsculas) y filtros: Todas, Compras, Gastos y Pendientes.
+- **Avatar de animalito:** cada persona elige uno al poner su nombre (y lo cambia tocándolo arriba a la derecha). Se ve en los miembros, las tareas y los saldos.
 
 ### Lista de compras
 
@@ -122,6 +123,7 @@ Solo los **miembros** de una lista pueden verla y editarla. Esto lo hacen cumpli
 ## Instalar en el teléfono
 
 - **iPhone (Safari):** abre el enlace, toca **Compartir** y luego **Agregar a inicio**. La app muestra este mismo aviso.
+  En iPhone los enlaces siempre se abren en Safari, que no comparte datos con la app instalada. Por eso, al abrir una invitación en Safari, la app ofrece **copiarla**; después, en la app, se toca **Unirme con un enlace → Pegar**.
 - **Android (Chrome):** abre el enlace y toca **Instalar** en la app, o usa el menú ⋮ → **Instalar app**.
 
 ## Próximas herramientas
