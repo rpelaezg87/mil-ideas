@@ -1,6 +1,6 @@
 // Service worker: permite abrir la app sin conexión.
 // Cambia VERSION en cada publicación para que los teléfonos tomen la versión nueva.
-const VERSION = 'mil-ideas-v11';
+const VERSION = 'mil-ideas-v12';
 const SHELL = [
   './', './index.html', './app.js', './store.js', './expenses.js', './tasks.js', './products.js', './config.js', './styles.css',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',

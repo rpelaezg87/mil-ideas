@@ -1063,7 +1063,7 @@ function taskSheet(x) {
       </label>
       <p class="form-error" aria-live="polite"></p>
       <div class="actions">
-        ${isNew ? '<button type="button" class="btn" data-close>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
+        ${isNew ? '<button type="button" class="btn" data-done>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
         <button type="submit" class="btn primary">${isNew ? 'Agregar' : 'Guardar'}</button>
       </div>
     </form>`, (sheet) => {
@@ -1085,6 +1085,15 @@ function taskSheet(x) {
     imp.addEventListener('click', () => { important = !important; refresh(); });
     refresh();
     if (isNew) setTimeout(() => form.tarea.focus(), 60);
+
+    // "Listo": si quedó una tarea escrita, se agrega antes de cerrar.
+    let closeAfter = false;
+    $('[data-done]', sheet)?.addEventListener('click', () => {
+      if (!form.tarea.value.trim()) return closeSheet();
+      closeAfter = true;
+      form.requestSubmit();
+      closeAfter = false;
+    });
 
     $('[data-delete]', sheet)?.addEventListener('click', () => {
       S.store.deleteTask(v.id, x.id);
@@ -1112,6 +1121,7 @@ function taskSheet(x) {
           ...fields, done: false, doneBy: '', doneAt: 0, createdBy: S.me, createdAt: Date.now(),
         });
         toast(`Se agregó “${title}”`);
+        if (closeAfter) { closeSheet(); return; }
         // Seguir agregando: se mantienen persona y fecha.
         form.tarea.value = '';
         form.notes.value = '';
@@ -1634,7 +1644,7 @@ function itemSheet(item) {
       <datalist id="places-dl">${places.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <p class="form-error" aria-live="polite"></p>
       <div class="actions">
-        ${isNew ? '<button type="button" class="btn" data-close>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
+        ${isNew ? '<button type="button" class="btn" data-done>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
         <button type="submit" class="btn primary">${isNew ? 'Agregar' : 'Guardar'}</button>
       </div>
     </form>`, (sheet) => {
@@ -1662,6 +1672,15 @@ function itemSheet(item) {
     };
     form.producto.addEventListener('input', refreshName);
     refreshName();
+
+    // "Listo": si quedó un producto escrito, se agrega antes de cerrar.
+    let closeAfter = false;
+    $('[data-done]', sheet)?.addEventListener('click', () => {
+      if (!form.producto.value.trim()) return closeSheet();
+      closeAfter = true;
+      form.requestSubmit();
+      closeAfter = false;
+    });
 
     // Otros lugares y precios: filas lugar + precio; "Usar" la pasa a principal.
     const othersEl = $('[data-others]', sheet);
@@ -1733,6 +1752,7 @@ function itemSheet(item) {
           bought: false, addedBy: S.me, boughtBy: '', createdAt: Date.now(),
         });
         toast(wasThere ? `Se agregó “${name}” (ya estaba en la lista)` : `Se agregó “${name}”`);
+        if (closeAfter) { closeSheet(); return; }
         // Seguir agregando: se mantiene el lugar.
         form.producto.value = '';
         form.qty.value = '1';
