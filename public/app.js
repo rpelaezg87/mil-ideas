@@ -1,5 +1,6 @@
 import { createStore, newId } from './store.js';
 import { balances, settleUp, totalSpent, myShare, today, toCents } from './expenses.js';
+import { dueBucket, sortTasks, dueText, taskStats, addDays } from './tasks.js';
 
 /* ------------------------------------------------------------- utilidades --- */
 
@@ -56,6 +57,9 @@ const icon = {
   cart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.2L21 8H6.2"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/></svg>',
   tasks: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
   wallet: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h11v4"/><path d="M4 7v10a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-2z"/><circle cx="16" cy="14" r="1.2"/></svg>',
+  star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v12l-4 4H5z"/><path d="M15 20v-4h4M8 9h8M8 13h5"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   receipt: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>',
   swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
   pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>',
@@ -232,8 +236,9 @@ function renderHome() {
   const sums = ls.get('mi.summaries', {});
   const showIOSHint = isIOS() && !isStandalone() && !ls.get('mi.hideIOSHint', false);
 
-  const shopping = S.lists.filter((l) => l.type !== 'expenses');
+  const shopping = S.lists.filter((l) => !l.type || l.type === 'shopping');
   const groups = S.lists.filter((l) => l.type === 'expenses');
+  const taskLists = S.lists.filter((l) => l.type === 'tasks');
 
   // Widgets de resumen
   let pendItems = 0;
@@ -250,6 +255,12 @@ function renderHome() {
     allBought += s.bought || 0;
     if (s.pending) listsPending++;
   });
+  const tk = { pending: 0, total: 0, done: 0, overdue: 0, mine: 0 };
+  taskLists.forEach((l) => {
+    const s = sums[l.id];
+    if (!s || S.homeStatus[l.id]) return;
+    for (const k of Object.keys(tk)) tk[k] += s[k] || 0;
+  });
   let net = 0;
   let groupsOpen = 0;
   groups.forEach((l) => {
@@ -263,9 +274,9 @@ function renderHome() {
   const t = S.home.type;
   const filtered = S.lists.filter((l) => {
     const isExp = l.type === 'expenses';
+    const type = l.type || 'shopping';
     const s = sums[l.id];
-    if (t === 'shopping' && isExp) return false;
-    if (t === 'expenses' && !isExp) return false;
+    if (['shopping', 'expenses', 'tasks'].includes(t) && type !== t) return false;
     if (t === 'pending' && (!s || (isExp ? !s.myBalance : !s.pending))) return false;
     if (q && !norm(l.name).includes(q)) return false;
     return true;
@@ -276,8 +287,9 @@ function renderHome() {
     const s = sums[l.id];
     const st = S.homeStatus[l.id];
     const isExp = l.type === 'expenses';
+    const isTasks = l.type === 'tasks';
     let meta = 'Abrir';
-    let lead = `<span class="list-icon">${isExp ? icon.wallet : icon.cart}</span>`;
+    let lead = `<span class="list-icon">${isExp ? icon.wallet : isTasks ? icon.tasks : icon.cart}</span>`;
     if (st) {
       meta = st === 'missing' ? 'Ya no existe' : 'Sin acceso';
     } else if (s && isExp) {
@@ -285,6 +297,11 @@ function renderHome() {
         : s.myBalance < 0 ? `Debes ${money(-s.myBalance / 100)}` : 'Estás al día';
       if (s.count) meta += ` · ${s.count} ${s.count === 1 ? 'gasto' : 'gastos'}`;
       lead = `<span class="list-icon balance ${s.myBalance > 0 ? 'pos' : s.myBalance < 0 ? 'neg' : ''}">${icon.wallet}</span>`;
+    } else if (s && isTasks) {
+      meta = !s.total ? 'Sin tareas'
+        : s.pending ? [`${s.done} de ${s.total} hechas`, s.overdue && `${s.overdue} ${s.overdue === 1 ? 'vencida' : 'vencidas'}`, s.mine && `${s.mine} ${s.mine === 1 ? 'tuya' : 'tuyas'}`].filter(Boolean).join(' · ')
+          : 'Todo hecho';
+      lead = ring(pctOf(s.done, s.total), 44);
     } else if (s) {
       const total = s.total ?? s.pending;
       const bought = s.bought || 0;
@@ -313,11 +330,11 @@ function renderHome() {
           <span class="tool-name">Gastos compartidos</span>
           <span class="tool-desc">Quién pagó, cuánto y quién le debe a quién</span>
         </button>
-        <div class="tool soon" aria-disabled="true">
+        <button class="tool" data-act="new-list" data-type="tasks">
           <span class="tool-icon">${icon.tasks}</span>
           <span class="tool-name">Tareas</span>
-          <span class="tool-desc">Próximamente</span>
-        </div>
+          <span class="tool-desc">Quién hace qué y para cuándo</span>
+        </button>
       </div>`;
 
   app.innerHTML = `
@@ -359,6 +376,15 @@ function renderHome() {
                 <span class="muted small">${groupsOpen ? `${groupsOpen} de ${groups.length} ${groups.length === 1 ? 'grupo' : 'grupos'} con saldo` : `${groups.length} ${groups.length === 1 ? 'grupo' : 'grupos'}`}</span>
               </span>
             </button>` : ''}
+          ${taskLists.length ? `
+            <button class="widget ${t === 'tasks' ? 'on' : ''}" data-act="home-type" data-type="tasks">
+              ${ring(pctOf(tk.done, tk.total), 52)}
+              <span class="w-text">
+                <span class="eyebrow">Tareas</span>
+                <span class="w-big">${tk.pending ? `${tk.pending} ${tk.pending === 1 ? 'pendiente' : 'pendientes'}` : 'Al día'}</span>
+                <span class="muted small">${[tk.mine && `${tk.mine} ${tk.mine === 1 ? 'tuya' : 'tuyas'}`, tk.overdue && `<span class="neg">${tk.overdue} ${tk.overdue === 1 ? 'vencida' : 'vencidas'}</span>`].filter(Boolean).join(' · ') || `${tk.done} de ${tk.total} hechas`}</span>
+              </span>
+            </button>` : ''}
         </div>` : ''}
 
       ${S.lists.length ? '' : `<h2 class="section-title">Empieza con una herramienta</h2>${tools}`}
@@ -374,7 +400,7 @@ function renderHome() {
             <input type="search" data-search="home" placeholder="Buscar listas y grupos" value="${esc(S.home.q)}" autocomplete="off" enterkeyhint="search" aria-label="Buscar listas y grupos">
           </label>
           <nav class="chips" aria-label="Filtrar">
-            ${[['all', 'Todas'], ['shopping', 'Compras'], ['expenses', 'Gastos'], ['pending', 'Pendientes']].map(([k, label]) => `
+            ${[['all', 'Todas'], ['shopping', 'Compras'], ['expenses', 'Gastos'], ['tasks', 'Tareas'], ['pending', 'Pendientes']].map(([k, label]) => `
               <button class="chip ${t === k ? 'on' : ''}" data-act="home-type" data-type="${k}">${label}</button>`).join('')}
           </nav>` : ''}
         ${filtered.length ? `<ul class="lists">${filtered.map(row).join('')}</ul>` : `
@@ -402,6 +428,7 @@ function openList(id, { force = false } = {}) {
   S.q = '';
   S.person = 'all';
   S.period = 'all';
+  S.taskFilter = 'all';
   const token = {};
   S.openToken = token;
   // Hasta que lleguen los datos reales solo se muestra el nombre (nunca contenido a medias).
@@ -412,6 +439,7 @@ function openList(id, { force = false } = {}) {
     title: S.lists.find((l) => l.id === id)?.name,
     items: [],
     expenses: [],
+    tasks: [],
     members: [],
     loading: true,
     creating: Boolean(creating && navigator.onLine),
@@ -488,7 +516,9 @@ const isOwner = () => S.store.mode === 'local' || S.view?.list?.owner === S.stor
 
 function saveSummary(id, snap) {
   const all = ls.get('mi.summaries', {});
-  if (snap.list.type === 'expenses') {
+  if (snap.list.type === 'tasks') {
+    all[id] = taskStats(snap.tasks, S.store.uid, today());
+  } else if (snap.list.type === 'expenses') {
     all[id] = {
       myBalance: balances(snap.expenses).get(S.store.uid) || 0,
       count: snap.expenses.filter((e) => e.kind !== 'settlement').length,
@@ -506,6 +536,7 @@ function saveSummary(id, snap) {
 }
 
 const isExpenses = () => S.view?.list?.type === 'expenses';
+const isTasks = () => S.view?.list?.type === 'tasks';
 const noun = () => (isExpenses() ? 'grupo' : 'lista');
 
 function renderList() {
@@ -549,6 +580,7 @@ function paintList() {
   }
 
   if (v.list.type === 'expenses') return renderExpenses();
+  if (v.list.type === 'tasks') return renderTasks();
 
   const items = v.items;
   const places = [...new Set(items.map((i) => i.place).filter(Boolean))].sort(byName);
@@ -698,6 +730,241 @@ function itemRow(i) {
       </button>
       <span class="item-price">${i.price != null ? money(subtotal(i)) : '<span class="muted">—</span>'}</span>
     </li>`;
+}
+
+/* ------------------------------------------------------------------ tareas --- */
+
+function renderTasks() {
+  const v = S.view;
+  const me = S.store.uid;
+  const day = today();
+  const names = new Map(v.members.map((m) => [m.uid, m.name]));
+  const memberIds = new Set(v.members.map((m) => m.uid));
+  const assigneeName = (x) => (x.assignee === me ? 'Tú' : names.get(x.assignee) || x.assigneeName || 'Alguien');
+  const st = taskStats(v.tasks, me, day);
+  const pct = pctOf(st.done, st.total);
+
+  // Filtros
+  const q = norm(S.q);
+  const counts = {
+    all: st.pending,
+    mine: st.mine,
+    unassigned: v.tasks.filter((x) => !x.done && !x.assignee).length,
+    overdue: st.overdue,
+  };
+  const pass = (x) => {
+    if (S.taskFilter === 'mine' && x.assignee !== me) return false;
+    if (S.taskFilter === 'unassigned' && x.assignee) return false;
+    if (S.taskFilter === 'overdue' && dueBucket(x, day) !== 'overdue') return false;
+    if (q && !norm(`${x.title} ${x.notes} ${x.assignee ? assigneeName(x) : ''}`).includes(q)) return false;
+    return true;
+  };
+  const shown = v.tasks.filter(pass);
+  const pending = shown.filter((x) => !x.done).sort(sortTasks);
+  const done = shown.filter((x) => x.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  const buckets = [
+    ['overdue', 'Vencidas', icon.clock],
+    ['today', 'Hoy', icon.clock],
+    ['upcoming', 'Próximas', icon.clock],
+    ['none', 'Sin fecha', icon.tasks],
+  ].map(([k, label, ic]) => [k, label, ic, pending.filter((x) => dueBucket(x, day) === k)]).filter((b) => b[3].length);
+  const filtering = q || S.taskFilter !== 'all';
+
+  const row = (x) => {
+    const bucket = dueBucket(x, day);
+    const meta = [];
+    if (x.done) {
+      meta.push(`Hecha${x.doneBy ? ` por ${esc(x.doneBy === S.me ? 'ti' : x.doneBy)}` : ''}`);
+    } else if (x.due) {
+      meta.push(`<span class="due ${bucket}">${esc(dueText(x.due, day))}</span>`);
+    }
+    if (x.assignee && !x.done) meta.push(esc(assigneeName(x)) + (memberIds.has(x.assignee) ? '' : ' <span class="muted">(salió)</span>'));
+    if (x.notes) meta.push(`<span class="has-note">${icon.note}</span>`);
+    return `
+      <li class="item task ${x.done ? 'done' : ''} ${x.important && !x.done ? 'important' : ''}">
+        <button class="check" data-act="toggle-task" data-id="${esc(x.id)}" aria-pressed="${x.done}" aria-label="${x.done ? 'Marcar como pendiente' : 'Marcar como hecha'}: ${esc(x.title)}">${icon.check}</button>
+        <button class="item-body" data-act="edit-task" data-id="${esc(x.id)}">
+          <span class="item-name">${x.important && !x.done ? `<span class="star">${icon.star}</span>` : ''}${esc(x.title)}</span>
+          ${meta.length ? `<span class="item-meta">${meta.join(' · ')}</span>` : ''}
+        </button>
+        ${x.assignee && !x.done ? `<span class="avatar ${x.assignee === me ? 'me' : ''}" title="${esc(assigneeName(x))}">${esc(initials(x.assignee === me ? S.me : assigneeName(x)))}</span>` : ''}
+      </li>`;
+  };
+
+  app.innerHTML = `
+    ${listHeader(v.list.name, true)}
+    <main class="content list-content">
+      <section class="summary card">
+        <div class="summary-ring">
+          ${ring(pct, 76)}
+          <div class="summary-ring-text">
+            <p class="eyebrow">${pct == null ? 'Sin tareas' : pct === 100 ? '¡Todo hecho!' : `${st.done} de ${st.total} hechas`}</p>
+            <p class="big">${st.pending} ${st.pending === 1 ? 'pendiente' : 'pendientes'}</p>
+            <p class="muted small">${[
+    st.overdue && `<span class="neg">${st.overdue} ${st.overdue === 1 ? 'vencida' : 'vencidas'}</span>`,
+    st.dueToday && `${st.dueToday} para hoy`,
+    st.mine && `${st.mine} ${st.mine === 1 ? 'tuya' : 'tuyas'}`,
+  ].filter(Boolean).join(' · ') || (st.total ? 'Nada vencido' : 'Agrega la primera')}</p>
+          </div>
+        </div>
+      </section>
+
+      ${S.store.mode === 'cloud' ? membersRow(v.members) : ''}
+
+      ${v.tasks.length >= 6 || S.q ? `
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+          <input type="search" data-search="tasks" placeholder="Buscar tarea, nota o persona" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Buscar tarea">
+        </label>` : ''}
+
+      ${v.tasks.length ? `
+        <nav class="chips" aria-label="Filtrar tareas">
+          ${[['all', 'Todas'], ['mine', 'Mías'], ['unassigned', 'Sin asignar'], ['overdue', 'Vencidas']]
+    .filter(([k]) => k === 'all' || counts[k] || S.taskFilter === k)
+    .map(([k, label]) => `<button class="chip ${S.taskFilter === k ? 'on' : ''}" data-act="task-filter" data-f="${k}">${label} <span class="chip-count">${counts[k]}</span></button>`).join('')}
+        </nav>` : ''}
+
+      ${!v.tasks.length ? `
+        <div class="empty">
+          <p>Aún no hay tareas.</p>
+          <p class="muted">Agrega qué hay que hacer, para cuándo y quién se encarga.</p>
+        </div>` : ''}
+
+      ${v.tasks.length && !shown.length ? `
+        <div class="empty">
+          <p>Ninguna tarea coincide con el filtro.</p>
+          <button class="link" data-act="clear-search">Quitar filtros</button>
+        </div>` : ''}
+
+      ${buckets.map(([k, label, ic, list]) => `
+        <section class="group">
+          <h3 class="group-title ${k === 'overdue' ? 'neg' : ''}">${ic}<span>${label}</span><span class="muted">${list.length}</span></h3>
+          <ul class="items">${list.map(row).join('')}</ul>
+        </section>`).join('')}
+
+      ${!filtering && st.total && !st.pending ? '<p class="all-done">¡Todo hecho! Buen trabajo.</p>' : ''}
+
+      ${done.length ? `
+        <section class="group bought">
+          <h3 class="group-title">${icon.check}<span>Hechas</span><span class="muted">${done.length}</span></h3>
+          <ul class="items">${done.map(row).join('')}</ul>
+          <button class="link danger" data-act="clear-done">Quitar hechas de la lista</button>
+        </section>` : ''}
+    </main>
+    <button class="fab" data-act="add">${icon.plus}<span>Agregar tarea</span></button>`;
+}
+
+function taskSheet(x) {
+  const v = S.view;
+  const isNew = !x;
+  const day = today();
+  const opts = personOptions(v, x?.assignee ? [x.assignee] : []);
+  let assignee = x?.assignee ?? ls.get('mi.lastAssignee', '');
+  if (assignee && !opts.some((o) => o.uid === assignee)) assignee = '';
+  let due = x?.due ?? '';
+  let important = x?.important ?? false;
+
+  openSheet(`
+    <form class="sheet-form" novalidate>
+      <h2>${isNew ? 'Agregar tarea' : 'Editar tarea'}</h2>
+      <label class="field">
+        <span>Tarea</span>
+        <input name="title" maxlength="120" autocomplete="off" placeholder="Ej: Pagar la luz, Llevar el auto al taller" enterkeyhint="done" value="${esc(x?.title)}">
+      </label>
+      <div class="field">
+        <span>Quién se encarga</span>
+        <div class="chips tight" data-group="assignee">
+          <button type="button" class="chip" data-uid="">Nadie</button>
+          ${opts.map((o) => `<button type="button" class="chip" data-uid="${esc(o.uid)}">${esc(o.name)}</button>`).join('')}
+        </div>
+      </div>
+      <div class="field">
+        <span>Para cuándo</span>
+        <div class="chips tight" data-group="due">
+          <button type="button" class="chip" data-due="">Sin fecha</button>
+          <button type="button" class="chip" data-due="${day}">Hoy</button>
+          <button type="button" class="chip" data-due="${addDays(day, 1)}">Mañana</button>
+          <button type="button" class="chip" data-due="${addDays(day, 7)}">En una semana</button>
+        </div>
+        <input name="due" type="date" value="${esc(due)}" aria-label="Fecha límite">
+      </div>
+      <button type="button" class="chip toggle" data-important>${icon.star} Importante</button>
+      <label class="field">
+        <span>Notas <span class="muted">(opcional)</span></span>
+        <textarea name="notes" maxlength="500" rows="2" placeholder="Detalles, dirección, teléfono…">${esc(x?.notes)}</textarea>
+      </label>
+      <p class="form-error" aria-live="polite"></p>
+      <div class="actions">
+        ${isNew ? '<button type="button" class="btn" data-close>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
+        <button type="submit" class="btn primary">${isNew ? 'Agregar' : 'Guardar'}</button>
+      </div>
+    </form>`, (sheet) => {
+    const form = $('form', sheet);
+    const err = $('.form-error', sheet);
+    const aChips = sheet.querySelectorAll('[data-group="assignee"] .chip');
+    const dChips = sheet.querySelectorAll('[data-group="due"] .chip');
+    const imp = $('[data-important]', sheet);
+    const refresh = () => {
+      aChips.forEach((c) => c.classList.toggle('on', c.dataset.uid === assignee));
+      dChips.forEach((c) => c.classList.toggle('on', c.dataset.due === due));
+      form.due.value = due;
+      imp.classList.toggle('on', important);
+      imp.setAttribute('aria-pressed', String(important));
+    };
+    aChips.forEach((c) => c.addEventListener('click', () => { assignee = c.dataset.uid; refresh(); }));
+    dChips.forEach((c) => c.addEventListener('click', () => { due = c.dataset.due; refresh(); }));
+    form.due.addEventListener('change', () => { due = form.due.value; refresh(); });
+    imp.addEventListener('click', () => { important = !important; refresh(); });
+    refresh();
+    if (isNew) setTimeout(() => form.title.focus(), 60);
+
+    $('[data-delete]', sheet)?.addEventListener('click', () => {
+      S.store.deleteTask(v.id, x.id);
+      closeSheet();
+      toast(`Se eliminó “${x.title}”`);
+    });
+
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const title = form.title.value.trim().slice(0, 120);
+      if (!title) { err.textContent = 'Escribe qué hay que hacer.'; form.title.focus(); return; }
+      err.textContent = '';
+      const dueVal = /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : '';
+      const fields = {
+        title,
+        notes: form.notes.value.trim().slice(0, 500),
+        assignee,
+        assigneeName: assignee ? namesFor(v, [assignee])[assignee] : '',
+        due: dueVal,
+        important,
+      };
+      if (isNew) {
+        ls.set('mi.lastAssignee', assignee);
+        S.store.putTask(v.id, newId(10), {
+          ...fields, done: false, doneBy: '', doneAt: 0, createdBy: S.me, createdAt: Date.now(),
+        });
+        toast(`Se agregó “${title}”`);
+        // Seguir agregando: se mantienen persona y fecha.
+        form.title.value = '';
+        form.notes.value = '';
+        important = false;
+        refresh();
+        form.title.focus();
+      } else {
+        S.store.putTask(v.id, x.id, fields);
+        closeSheet();
+      }
+    });
+  });
+}
+
+function clearDone() {
+  const v = S.view;
+  const ids = v.tasks.filter((x) => x.done).map((x) => x.id);
+  if (!ids.length) return;
+  if (!confirm(`¿Quitar ${ids.length} ${ids.length === 1 ? 'tarea hecha' : 'tareas hechas'} de la lista?`)) return;
+  S.store.clearDone(v.id, ids);
+  toast('Se quitaron las hechas');
 }
 
 /* --------------------------------------------------------- gastos compartidos --- */
@@ -1138,6 +1405,7 @@ function openSheet(html, mount) {
       ${html}
     </div>`;
   requestAnimationFrame(() => sheetRoot.classList.add('open'));
+  document.body.classList.add('sheet-open');
   const sheet = $('.sheet', sheetRoot);
   sheetRoot.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => closeSheet()));
   const onKey = (e) => { if (e.key === 'Escape') closeSheet(); };
@@ -1150,6 +1418,7 @@ function closeSheet(immediate = false) {
   if (!sheetRoot.firstChild) return;
   sheetCleanup?.();
   sheetCleanup = null;
+  document.body.classList.remove('sheet-open');
   if (immediate) { sheetRoot.classList.remove('open'); sheetRoot.innerHTML = ''; return; }
   sheetRoot.classList.remove('open');
   const html = sheetRoot.innerHTML;
@@ -1280,6 +1549,7 @@ function menuSheet() {
       ${S.store.mode === 'cloud' ? `<button data-m="share">Invitar a alguien</button>
       <button data-m="members">Miembros (${v.members.length})</button>` : ''}
       ${boughtCount ? `<button data-m="clear">Quitar comprados (${boughtCount})</button>` : ''}
+      ${isTasks() && v.tasks.some((x) => x.done) ? `<button data-m="clear-done">Quitar hechas (${v.tasks.filter((x) => x.done).length})</button>` : ''}
       <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
       ${isOwner()
     ? `<button data-m="delete" class="danger">Eliminar ${noun()} para todos</button>`
@@ -1292,6 +1562,7 @@ function menuSheet() {
       if (m === 'rename') renameSheet();
       if (m === 'share') shareSheet();
       if (m === 'clear') clearBought();
+      if (m === 'clear-done') clearDone();
       if (m === 'me') meSheet();
       if (m === 'members') membersSheet();
       if (m === 'settle') settlementSheet(null);
@@ -1392,11 +1663,12 @@ function meSheet() {
 
 function newListSheet(type = 'shopping') {
   const exp = type === 'expenses';
+  const tasks = type === 'tasks';
   textSheet({
-    title: exp ? 'Nuevo grupo de gastos' : 'Nueva lista de compras',
+    title: exp ? 'Nuevo grupo de gastos' : tasks ? 'Nueva lista de tareas' : 'Nueva lista de compras',
     label: 'Nombre',
     value: '',
-    placeholder: exp ? 'Ej: Viaje a la costa, Casa' : 'Ej: Compras de la semana',
+    placeholder: exp ? 'Ej: Viaje a la costa, Casa' : tasks ? 'Ej: Casa, Mudanza, Cumpleaños' : 'Ej: Compras de la semana',
     max: 80,
     submit: 'Crear',
     onSave: async (name) => {
@@ -1467,6 +1739,7 @@ function deleteList() {
   S.store.deleteList(v.id, {
     items: v.items.map((i) => i.id),
     expenses: v.expenses.map((e) => e.id),
+    tasks: v.tasks.map((x) => x.id),
     members: v.members.map((m) => m.uid),
   });
   forgetList(v.id);
@@ -1485,7 +1758,21 @@ app.addEventListener('click', async (e) => {
   if (act === 'home') go('#/');
   if (act === 'new-list') newListSheet(el.dataset.type);
   if (act === 'join') joinSheet();
-  if (act === 'add') { if (isExpenses()) expenseSheet(null); else itemSheet(null); }
+  if (act === 'add') { if (isExpenses()) expenseSheet(null); else if (isTasks()) taskSheet(null); else itemSheet(null); }
+  if (act === 'task-filter') { S.taskFilter = el.dataset.f; renderList(); }
+  if (act === 'clear-done') clearDone();
+  if (act === 'edit-task') {
+    const x = v?.tasks.find((y) => y.id === el.dataset.id);
+    if (x) taskSheet(x);
+  }
+  if (act === 'toggle-task') {
+    const x = v?.tasks.find((y) => y.id === el.dataset.id);
+    if (!x) return;
+    const done = !x.done;
+    navigator.vibrate?.(10);
+    S.store.putTask(v.id, x.id, { done, doneBy: done ? S.me : '', doneAt: done ? Date.now() : 0 });
+    if (done) toast(`¡Hecho! “${x.title}”`);
+  }
   if (act === 'edit-expense') {
     const e = v?.expenses.find((x) => x.id === el.dataset.id);
     if (e) (e.kind === 'settlement' ? settlementSheet : expenseSheet)(e);
@@ -1506,7 +1793,7 @@ app.addEventListener('click', async (e) => {
   }
   if (act === 'person') { S.person = el.dataset.uid; renderList(); }
   if (act === 'period') { S.period = el.dataset.period; renderList(); }
-  if (act === 'clear-search') { S.q = ''; S.person = 'all'; S.period = 'all'; renderList(); }
+  if (act === 'clear-search') { S.q = ''; S.person = 'all'; S.period = 'all'; S.taskFilter = 'all'; renderList(); }
   if (act === 'home-type') {
     // Tocar el widget o el filtro activo lo desactiva.
     S.home.type = S.home.type === el.dataset.type && el.classList.contains('widget') ? 'all' : el.dataset.type;

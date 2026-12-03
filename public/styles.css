@@ -366,9 +366,9 @@ body.offline .topbar::after {
 #toast {
   position: fixed;
   left: 50%;
-  top: calc(var(--safe-top) + 68px);
+  bottom: calc(var(--safe-bottom) + 88px);
   z-index: 40;
-  transform: translate(-50%, -12px);
+  transform: translate(-50%, 12px);
   max-width: calc(100% - 32px);
   padding: 10px 16px;
   border-radius: 12px;
@@ -380,6 +380,9 @@ body.offline .topbar::after {
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* Con un formulario abierto, el aviso va arriba para no tapar los campos. */
+body.sheet-open #toast { bottom: auto; top: calc(var(--safe-top) + 12px); transform: translate(-50%, -12px); }
+body.sheet-open #toast.show { transform: translate(-50%, 0); }
 
 @media (hover: hover) {
   .list-row:hover, .menu button:hover { background: color-mix(in srgb, var(--line) 50%, transparent); }
@@ -562,3 +565,40 @@ body.offline .topbar::after {
 .bar-fill.mine { background: var(--accent); }
 .bar-value { display: flex; flex-direction: column; align-items: flex-end; font-weight: 600; font-variant-numeric: tabular-nums; }
 .bar-value small { font-size: 11px; color: var(--muted); font-weight: 500; }
+
+/* ---------- tareas ---------- */
+
+.task .avatar { width: 28px; height: 28px; font-size: 11px; margin-left: 6px; }
+.task .avatar.me { background: var(--accent); color: var(--accent-ink); }
+.task.important .check svg { border-color: var(--warn-ink); }
+.star { display: inline-flex; vertical-align: -3px; margin-right: 4px; color: #d89b1a; }
+.star svg { width: 17px; height: 17px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; }
+.due { font-weight: 600; }
+.due.overdue { color: var(--neg); }
+.due.today { color: var(--accent); }
+.has-note svg { width: 14px; height: 14px; vertical-align: -2px; }
+.group-title.neg, .group-title.neg svg { color: var(--neg); }
+
+.field textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--ink);
+  resize: vertical;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.field textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field input[type=date] { margin-top: 8px; }
+.chip.toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; }
+.chip.toggle svg { width: 16px; height: 16px; }
+.chip.toggle.on { background: #fbf1dc; color: #6b4e12; border-color: #e7c77c; }
+.chip.toggle.on svg { fill: #d89b1a; stroke: #d89b1a; }
+@media (prefers-color-scheme: dark) {
+  .chip.toggle.on { background: #2f2716; color: #f0d79c; border-color: #6b5422; }
+}

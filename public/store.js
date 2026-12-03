@@ -5,24 +5,31 @@
 //
 // Interfaz:
 //   mode, uid
-//   createList(id, name, myName, type)   type: 'shopping' | 'expenses'
+//   createList(id, name, myName, type)   type: 'shopping' | 'expenses' | 'tasks'
 //   renameList(id, name)
 //   watchList(id, cb) -> unsubscribe
-//       cb({ list, items, expenses, members, missing, denied, fromCache })
+//       cb({ list, items, expenses, tasks, members, missing, denied, fromCache })
+//       (solo se llena la colección del tipo de lista; las otras quedan vacías)
 //   putItem(listId, itemId, fields)      crea o actualiza (merge)
 //   deleteItem(listId, itemId)
 //   clearBought(listId, itemIds)
 //   putExpense(listId, expenseId, fields) / deleteExpense(listId, expenseId)
+//   putTask(listId, taskId, fields) / deleteTask(listId, taskId) / clearDone(listId, taskIds)
 //   join(listId, inviteCode, myName)     unirse con el código del enlace (requiere conexión)
 //   leave(listId)                        salir (no el creador)
 //   removeMember(listId, uid)            quitar a alguien y cambiar el enlace (solo creador)
 //   resetInvite(listId)                  cambiar el enlace (solo creador)
-//   deleteList(listId, { items, expenses, members })   eliminar para todos (solo creador; ids)
+//   deleteList(listId, { items, expenses, tasks, members })   eliminar para todos (solo creador; ids)
 //   setMyName(listId, name)
 
 import { firebaseConfig, emulator } from './config.js';
 
 const FB = 'https://www.gstatic.com/firebasejs/13.4.0';
+
+// Colección de contenido según el tipo de lista.
+export const CONTENT = { shopping: 'items', expenses: 'expenses', tasks: 'tasks' };
+const contentOf = (type) => CONTENT[type] || 'items';
+const emptyContent = () => ({ items: [], expenses: [], tasks: [] });
 
 export const newId = (bytes = 12) => Array.from(
   crypto.getRandomValues(new Uint8Array(bytes)),
@@ -45,11 +52,12 @@ function localStore() {
   };
   const snapshot = (id) => {
     const data = read(id);
-    if (!data) return { list: null, items: [], expenses: [], members: [], missing: true, fromCache: false };
+    if (!data) return { list: null, ...emptyContent(), members: [], missing: true, fromCache: false };
     return {
       list: data.list,
-      items: Object.values(data.items),
+      items: Object.values(data.items || {}),
       expenses: Object.values(data.expenses || {}),
+      tasks: Object.values(data.tasks || {}),
       members: [{ uid, name: data.list.createdBy, joinedAt: data.list.createdAt }],
       missing: false,
       fromCache: false,
@@ -78,6 +86,7 @@ function localStore() {
         list: { id, name, type, owner: uid, createdBy: myName, createdAt: now, updatedAt: now },
         items: {},
         expenses: {},
+        tasks: {},
       }));
       emit(id);
     },
@@ -109,6 +118,18 @@ function localStore() {
     },
     async deleteExpense(listId, expenseId) {
       write(listId, (d) => { delete d.expenses?.[expenseId]; });
+    },
+    async putTask(listId, taskId, fields) {
+      write(listId, (d) => {
+        d.tasks ||= {};
+        d.tasks[taskId] = { ...(d.tasks[taskId] || {}), ...fields, id: taskId, updatedAt: Date.now() };
+      });
+    },
+    async deleteTask(listId, taskId) {
+      write(listId, (d) => { delete d.tasks?.[taskId]; });
+    },
+    async clearDone(listId, ids) {
+      write(listId, (d) => ids.forEach((i) => delete d.tasks?.[i]));
     },
     async join() { throw new Error('Compartir no está disponible en modo local'); },
     async leave(listId) { localStorage.removeItem(key(listId)); },
@@ -157,10 +178,10 @@ async function cloudStore(config) {
   const listRef = (id) => doc(db, 'lists', id);
   const itemRef = (listId, itemId) => doc(db, 'lists', listId, 'items', itemId);
   const memberRef = (listId, memberUid) => doc(db, 'lists', listId, 'members', memberUid);
-  const itemsCol = (listId) => collection(db, 'lists', listId, 'items');
   const membersCol = (listId) => collection(db, 'lists', listId, 'members');
   const expenseRef = (listId, expenseId) => doc(db, 'lists', listId, 'expenses', expenseId);
-  const expensesCol = (listId) => collection(db, 'lists', listId, 'expenses');
+  const taskRef = (listId, taskId) => doc(db, 'lists', listId, 'tasks', taskId);
+  const contentCol = (listId, coll) => collection(db, 'lists', listId, coll);
 
   // Sin conexión, las promesas de escritura no se resuelven hasta que vuelve la señal,
   // pero el cambio ya se ve en la app. Por eso no se esperan.
@@ -194,15 +215,16 @@ async function cloudStore(config) {
       fire(setDoc(listRef(id), { name, updatedAt: Date.now() }, { merge: true }));
     },
     watchList(id, cb) {
-      let list, items, expenses, members;
-      const cacheFlags = { list: true, items: true, expenses: true, members: true };
+      let list;
+      let members;
+      let content; // { items, expenses, tasks } cuando ya se sabe el tipo
+      const cacheFlags = { list: true, content: true, members: true };
       let stopped = false;
       const out = () => {
-        if (stopped || [list, items, expenses, members].includes(undefined)) return;
+        if (stopped || list === undefined || members === undefined || content === undefined) return;
         cb({
           list,
-          items,
-          expenses,
+          ...content,
           members,
           missing: list === null && !cacheFlags.list,
           denied: false,
@@ -216,31 +238,28 @@ async function cloudStore(config) {
         stopAll();
         if (err.code === 'permission-denied') {
           // No soy miembro (o la lista no existe: para quien no es miembro no se distingue).
-          cb({ list: null, items: [], expenses: [], members: [], missing: false, denied: true, fromCache: false });
+          cb({ list: null, ...emptyContent(), members: [], missing: false, denied: true, fromCache: false });
         } else {
           console.error(err);
         }
       };
       // Primero la lista y los miembros; cuando se sabe el tipo de lista, se escucha
-      // solo su colección (productos o gastos). La otra queda vacía.
+      // solo su colección (productos, gastos o tareas).
       let contentFor = null;
-      const watchContent = (type) => {
-        if (contentFor === type) return;
-        contentFor = type;
-        const isExp = type === 'expenses';
-        if (isExp) { items = []; cacheFlags.items = false; } else { expenses = []; cacheFlags.expenses = false; }
-        const col = isExp ? expensesCol(id) : itemsCol(id);
-        unsubs.push(onSnapshot(col, { includeMetadataChanges: true }, (s) => {
-          const docs = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-          if (isExp) { expenses = docs; cacheFlags.expenses = s.metadata.fromCache; } else { items = docs; cacheFlags.items = s.metadata.fromCache; }
+      const watchContent = (coll) => {
+        if (contentFor === coll) return;
+        contentFor = coll;
+        unsubs.push(onSnapshot(contentCol(id, coll), { includeMetadataChanges: true }, (s) => {
+          content = { ...emptyContent(), [coll]: s.docs.map((d) => ({ id: d.id, ...d.data() })) };
+          cacheFlags.content = s.metadata.fromCache;
           out();
         }, onErr));
       };
       unsubs.push(onSnapshot(listRef(id), { includeMetadataChanges: true }, (s) => {
         list = s.exists() ? { id: s.id, ...s.data() } : null;
         cacheFlags.list = s.metadata.fromCache;
-        if (list) watchContent(list.type === 'expenses' ? 'expenses' : 'shopping');
-        else if (!s.metadata.fromCache) { items = []; expenses = []; }
+        if (list) watchContent(contentOf(list.type));
+        else if (!s.metadata.fromCache) { content = emptyContent(); cacheFlags.content = false; }
         out();
       }, onErr));
       unsubs.push(onSnapshot(membersCol(id), { includeMetadataChanges: true }, (s) => {
@@ -265,6 +284,15 @@ async function cloudStore(config) {
     async deleteExpense(listId, expenseId) {
       fire(deleteDoc(expenseRef(listId, expenseId)));
     },
+    async putTask(listId, taskId, fields) {
+      fire(setDoc(taskRef(listId, taskId), { ...fields, updatedAt: Date.now() }, { merge: true }));
+    },
+    async deleteTask(listId, taskId) {
+      fire(deleteDoc(taskRef(listId, taskId)));
+    },
+    async clearDone(listId, ids) {
+      batches(ids.map((taskId) => (b) => b.delete(taskRef(listId, taskId))));
+    },
     async join(listId, code, myName) {
       // Se espera la confirmación del servidor: si el código no es válido, falla acá.
       await setDoc(memberRef(listId, uid), { name: myName, code, joinedAt: Date.now() });
@@ -281,11 +309,12 @@ async function cloudStore(config) {
     async resetInvite(listId) {
       fire(setDoc(listRef(listId), { inviteCode: newId(12), updatedAt: Date.now() }, { merge: true }));
     },
-    async deleteList(listId, { items = [], expenses = [], members = [] }) {
-      // Primero productos y gastos; al final, en un mismo lote, los miembros y la lista.
+    async deleteList(listId, { items = [], expenses = [], tasks = [], members = [] }) {
+      // Primero el contenido; al final, en un mismo lote, los miembros y la lista.
       batches([
         ...items.map((itemId) => (b) => b.delete(itemRef(listId, itemId))),
         ...expenses.map((expenseId) => (b) => b.delete(expenseRef(listId, expenseId))),
+        ...tasks.map((taskId) => (b) => b.delete(taskRef(listId, taskId))),
       ]);
       const b = writeBatch(db);
       members.forEach((m) => b.delete(memberRef(listId, m)));

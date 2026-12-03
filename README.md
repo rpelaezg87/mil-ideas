@@ -4,6 +4,7 @@ App instalable en cualquier teléfono (iPhone y Android) con herramientas útile
 
 - **Lista de compras compartida:** cada producto tiene nombre, cantidad, precio y lugar donde comprarlo.
 - **Gastos compartidos:** quién pagó, cuánto y entre quiénes se divide; la app calcula quién le debe a quién.
+- **Tareas:** qué hay que hacer, quién se encarga y para cuándo.
 
 Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a la pantalla de inicio como cualquier app, sin pasar por App Store ni Google Play.
 
@@ -30,6 +31,15 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 - Seguir usándola sin señal: los cambios se envían cuando vuelve la conexión.
 - Tema claro y oscuro, adaptado a pantallas con notch.
 
+### Tareas
+
+- Cada tarea tiene título, quién se encarga (o nadie), fecha límite (con atajos Hoy, Mañana, En una semana), marca de **importante** y notas.
+- Se agrupan en **Vencidas**, **Hoy**, **Próximas** y **Sin fecha**; las importantes van primero.
+- Al marcarla como hecha queda registrado quién la hizo.
+- Anillo de **porcentaje hecho**, cuántas están vencidas, para hoy y asignadas a ti.
+- Filtros **Todas · Mías · Sin asignar · Vencidas** (con cantidades) y buscador por título, notas o persona.
+- En el inicio, un widget muestra las tareas pendientes de todas tus listas, las tuyas y las vencidas.
+
 ### Gastos compartidos
 
 - Crear un grupo (un viaje, la casa, una salida) e invitar a sus integrantes con un enlace.
@@ -50,6 +60,7 @@ public/                 ← todo lo que se publica (sitio estático)
   app.js                ← pantallas y lógica
   store.js              ← datos: modo local o Firebase
   expenses.js           ← cálculos de gastos compartidos (saldos, pagos sugeridos)
+  tasks.js              ← lógica de tareas (fechas límite, orden, estadísticas)
   config.js             ← configuración de Firebase (null = modo local)
   styles.css
   sw.js                 ← service worker (funciona sin conexión)
@@ -115,4 +126,4 @@ Solo los **miembros** de una lista pueden verla y editarla. Esto lo hacen cumpli
 
 ## Próximas herramientas
 
-La pantalla de inicio ya tiene lugar para más herramientas: **Tareas** aparece como "Próximamente". Para sumar una nueva se agrega una tarjeta en `showHome()`, sus pantallas en `app.js` y sus funciones de datos en `store.js`, con las reglas que le correspondan en `firestore.rules`.
+Para sumar una herramienta nueva se agrega una tarjeta en `showHome()`, sus pantallas en `app.js` y sus funciones de datos en `store.js`, con las reglas que le correspondan en `firestore.rules`.
