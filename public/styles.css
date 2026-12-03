@@ -646,3 +646,12 @@ body.sheet-open #toast.show { transform: translate(-50%, 0); }
 .place-emoji { margin-right: 4px; }
 .group-title span.place-emoji { flex: none; font-size: 16px; margin-right: 0; width: 18px; text-align: center; }
 .group-title .place-emoji + span { flex: 1; }
+
+/* --- otros lugares y precios de un producto --- */
+.others { display: flex; flex-direction: column; gap: 8px; }
+.others:empty { display: none; }
+.other-row { display: grid; grid-template-columns: 1fr 92px auto auto; gap: 6px; align-items: center; }
+.other-row input { min-width: 0; }
+.other-row .icon-btn.small { width: 36px; height: 36px; font-size: 22px; color: var(--muted); }
+.others-field .add-other { align-self: flex-start; padding-left: 0; }
+.cheaper { color: var(--accent); font-weight: 650; }

@@ -86,7 +86,8 @@ service cloud.firestore {
 
       match /items/{itemId} {
         function validItem(d) {
-          return d.keys().hasOnly(['name', 'qty', 'price', 'place', 'bought', 'addedBy', 'boughtBy', 'createdAt', 'updatedAt'])
+          return d.keys().hasOnly(['name', 'qty', 'price', 'place', 'others', 'bought', 'addedBy', 'boughtBy', 'createdAt', 'updatedAt'])
+            && (!('others' in d) || (d.others is list && d.others.size() <= 6))
             && str(d.name, 1, 120)
             && d.qty is number && d.qty > 0 && d.qty <= 9999
             && (d.price == null || (d.price is number && d.price >= 0 && d.price < 100000000))

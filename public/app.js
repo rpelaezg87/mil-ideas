@@ -830,11 +830,27 @@ function listHeader(title, actions) {
     </header>`;
 }
 
+const MAX_OTHERS = 6;
+
+// El lugar alternativo más barato que el elegido (o null).
+function cheaperOption(i) {
+  const opts = (i.others || []).filter((o) => o.price != null && o.place);
+  if (!opts.length) return null;
+  const best = opts.reduce((a, b) => (b.price < a.price ? b : a));
+  return i.price == null || best.price < i.price ? best : null;
+}
+
 function itemRow(i, repeated = false) {
   const details = [];
   if (repeated) details.push('<span class="dup-badge">Repetido</span>');
   if (i.qty && i.qty !== 1) details.push(`${qtyText(i.qty)} ×${i.price != null ? ` ${money(i.price)}` : ''}`);
   if (i.bought && i.place && S.filter === 'all') details.push(esc(i.place));
+  if (!i.bought && i.others?.length) {
+    const c = cheaperOption(i);
+    details.push(c
+      ? `<span class="cheaper">Más barato en ${placeLabel(c.place)}: ${money(c.price)}</span>`
+      : `+${i.others.length} ${i.others.length === 1 ? 'lugar' : 'lugares'}`);
+  }
   const who = i.bought ? (i.boughtBy ? `lo compró ${i.boughtBy}` : '') : (i.addedBy && i.addedBy !== S.me ? i.addedBy : '');
   if (who) details.push(esc(who));
   return `
@@ -1571,9 +1587,15 @@ function itemSheet(item) {
       </div>
       <label class="field">
         <span>Lugar</span>
-        <input name="donde" maxlength="60" autocomplete="off" placeholder="Ej: Supermercado, Feria" value="${esc(lastPlace)}">
+        <input name="donde" maxlength="60" list="places-dl" autocomplete="off" placeholder="Ej: Supermercado, Feria" value="${esc(lastPlace)}">
       </label>
       ${places.length ? `<div class="chips tight">${places.map((p) => `<button type="button" class="chip" data-place="${esc(p)}">${placeLabel(p)}</button>`).join('')}</div>` : ''}
+      <div class="field others-field">
+        <span>Otros lugares y precios</span>
+        <div class="others" data-others></div>
+        <button type="button" class="link add-other" data-add-other>+ Agregar otro lugar</button>
+      </div>
+      <datalist id="places-dl">${places.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
       <p class="form-error" aria-live="polite"></p>
       <div class="actions">
         ${isNew ? '<button type="button" class="btn" data-close>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
@@ -1605,6 +1627,47 @@ function itemSheet(item) {
     form.producto.addEventListener('input', refreshName);
     refreshName();
 
+    // Otros lugares y precios: filas lugar + precio; "Usar" la pasa a principal.
+    const othersEl = $('[data-others]', sheet);
+    const addOther = (o = {}, focus = false) => {
+      if (othersEl.children.length >= MAX_OTHERS) return;
+      const row = document.createElement('div');
+      row.className = 'other-row';
+      row.innerHTML = `
+        <input data-oplace maxlength="60" list="places-dl" autocomplete="off" placeholder="Lugar" aria-label="Otro lugar" value="${esc(o.place || '')}">
+        <input data-oprice inputmode="decimal" autocomplete="off" placeholder="$ 0" aria-label="Precio en ese lugar" value="${o.price != null ? esc(nfIn.format(o.price)) : ''}">
+        <button type="button" class="btn small" data-use title="Comprar aquí">Usar</button>
+        <button type="button" class="icon-btn small" data-remove aria-label="Quitar este lugar">×</button>`;
+      $('[data-remove]', row).addEventListener('click', () => { row.remove(); syncAdd(); });
+      $('[data-use]', row).addEventListener('click', () => {
+        const [p, pr] = [$('[data-oplace]', row).value, $('[data-oprice]', row).value];
+        $('[data-oplace]', row).value = form.donde.value;
+        $('[data-oprice]', row).value = form.price.value;
+        form.donde.value = p;
+        form.price.value = pr;
+        if (!$('[data-oplace]', row).value.trim() && !$('[data-oprice]', row).value.trim()) row.remove();
+        syncAdd();
+        toast(p ? `Comprar en ${p}` : 'Cambiado');
+      });
+      othersEl.append(row);
+      syncAdd();
+      if (focus) $('[data-oplace]', row).focus();
+    };
+    const syncAdd = () => { $('[data-add-other]', sheet).hidden = othersEl.children.length >= MAX_OTHERS; };
+    (item?.others || []).forEach((o) => addOther(o));
+    $('[data-add-other]', sheet).addEventListener('click', () => addOther({}, true));
+    const readOthers = () => {
+      const out = [];
+      for (const row of othersEl.children) {
+        const place = $('[data-oplace]', row).value.trim().slice(0, 60);
+        const price = parseNum($('[data-oprice]', row).value);
+        if (!place && price == null) continue;
+        if (Number.isNaN(price) || (price != null && (price < 0 || price >= 1e8))) return { bad: $('[data-oprice]', row) };
+        out.push({ place, price });
+      }
+      return { list: out };
+    };
+
     $('[data-delete]', sheet)?.addEventListener('click', () => {
       S.store.deleteItem(v.id, item.id);
       closeSheet();
@@ -1620,14 +1683,17 @@ function itemSheet(item) {
       if (!name) { err.textContent = 'Escribe el nombre del producto.'; form.producto.focus(); return; }
       if (!(qty > 0) || qty > 9999) { err.textContent = 'La cantidad tiene que ser un número mayor que 0.'; form.qty.focus(); return; }
       if (Number.isNaN(price) || (price != null && (price < 0 || price >= 1e8))) { err.textContent = 'El precio no es válido.'; form.price.focus(); return; }
+      const others = readOthers();
+      if (others.bad) { err.textContent = 'Uno de los otros precios no es válido.'; others.bad.focus(); return; }
       err.textContent = '';
       rememberPlace(place);
+      others.list.forEach((o) => rememberPlace(o.place));
       ls.set('mi.lastPlace', place);
 
       if (isNew) {
         const wasThere = sameAs(name).length > 0;
         S.store.putItem(v.id, newId(10), {
-          name: name.slice(0, 120), qty, price, place,
+          name: name.slice(0, 120), qty, price, place, others: others.list,
           bought: false, addedBy: S.me, boughtBy: '', createdAt: Date.now(),
         });
         toast(wasThere ? `Se agregó “${name}” (ya estaba en la lista)` : `Se agregó “${name}”`);
@@ -1635,10 +1701,12 @@ function itemSheet(item) {
         form.producto.value = '';
         form.qty.value = '1';
         form.price.value = '';
+        othersEl.replaceChildren();
+        syncAdd();
         refreshName();
         form.producto.focus();
       } else {
-        S.store.putItem(v.id, item.id, { name: name.slice(0, 120), qty, price, place });
+        S.store.putItem(v.id, item.id, { name: name.slice(0, 120), qty, price, place, others: others.list });
         closeSheet();
       }
     });

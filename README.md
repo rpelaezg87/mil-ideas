@@ -21,6 +21,9 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 ### Lista de compras
 
 - Anillo de **porcentaje completado** ("2 de 6 comprados") y avance por lugar ("Feria 1/3").
+- **Ícono automático** según el producto (🥛 leche, 🍪 galletas, 🍞 pan…) y según el tipo de lugar (🛒 súper, 🧺 feria, 💊 farmacia…). Los íconos se calculan en el teléfono (`products.js`); no se usan logos de marcas.
+- **Productos repetidos:** los pendientes con el mismo nombre (sin importar mayúsculas, tildes ni plural) se marcan como *Repetido*, con un aviso arriba de la lista. Al escribir un producto que ya está, el formulario avisa.
+- **Varios lugares y precios por producto:** además del lugar donde se va a comprar, se pueden anotar otros lugares con su precio (hasta 6). Si alguno es más barato, la lista lo indica ("Más barato en Disco: $ 52"), y con **Usar** se pasa a ser el lugar principal.
 - Buscador de productos o lugares.
 
 - Crear listas de compras e invitar a otras personas con un enlace. Solo los miembros pueden ver la lista; el creador puede quitar miembros.
