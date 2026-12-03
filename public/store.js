@@ -5,18 +5,19 @@
 //
 // Interfaz:
 //   mode, uid
-//   createList(id, name, myName)
+//   createList(id, name, myName, type)   type: 'shopping' | 'expenses'
 //   renameList(id, name)
 //   watchList(id, cb) -> unsubscribe
-//       cb({ list, items, members, missing, denied, fromCache })
+//       cb({ list, items, expenses, members, missing, denied, fromCache })
 //   putItem(listId, itemId, fields)      crea o actualiza (merge)
 //   deleteItem(listId, itemId)
 //   clearBought(listId, itemIds)
+//   putExpense(listId, expenseId, fields) / deleteExpense(listId, expenseId)
 //   join(listId, inviteCode, myName)     unirse con el código del enlace (requiere conexión)
 //   leave(listId)                        salir (no el creador)
 //   removeMember(listId, uid)            quitar a alguien y cambiar el enlace (solo creador)
 //   resetInvite(listId)                  cambiar el enlace (solo creador)
-//   deleteList(listId, itemIds, memberUids)   eliminar para todos (solo creador)
+//   deleteList(listId, { items, expenses, members })   eliminar para todos (solo creador; ids)
 //   setMyName(listId, name)
 
 import { firebaseConfig, emulator } from './config.js';
@@ -44,10 +45,11 @@ function localStore() {
   };
   const snapshot = (id) => {
     const data = read(id);
-    if (!data) return { list: null, items: [], members: [], missing: true, fromCache: false };
+    if (!data) return { list: null, items: [], expenses: [], members: [], missing: true, fromCache: false };
     return {
       list: data.list,
       items: Object.values(data.items),
+      expenses: Object.values(data.expenses || {}),
       members: [{ uid, name: data.list.createdBy, joinedAt: data.list.createdAt }],
       missing: false,
       fromCache: false,
@@ -70,11 +72,12 @@ function localStore() {
   return {
     mode: 'local',
     uid,
-    async createList(id, name, myName) {
+    async createList(id, name, myName, type = 'shopping') {
       const now = Date.now();
       localStorage.setItem(key(id), JSON.stringify({
-        list: { id, name, type: 'shopping', owner: uid, createdBy: myName, createdAt: now, updatedAt: now },
+        list: { id, name, type, owner: uid, createdBy: myName, createdAt: now, updatedAt: now },
         items: {},
+        expenses: {},
       }));
       emit(id);
     },
@@ -97,6 +100,15 @@ function localStore() {
     },
     async clearBought(listId, ids) {
       write(listId, (d) => ids.forEach((i) => delete d.items[i]));
+    },
+    async putExpense(listId, expenseId, fields) {
+      write(listId, (d) => {
+        d.expenses ||= {};
+        d.expenses[expenseId] = { ...(d.expenses[expenseId] || {}), ...fields, id: expenseId, updatedAt: Date.now() };
+      });
+    },
+    async deleteExpense(listId, expenseId) {
+      write(listId, (d) => { delete d.expenses?.[expenseId]; });
     },
     async join() { throw new Error('Compartir no está disponible en modo local'); },
     async leave(listId) { localStorage.removeItem(key(listId)); },
@@ -147,6 +159,8 @@ async function cloudStore(config) {
   const memberRef = (listId, memberUid) => doc(db, 'lists', listId, 'members', memberUid);
   const itemsCol = (listId) => collection(db, 'lists', listId, 'items');
   const membersCol = (listId) => collection(db, 'lists', listId, 'members');
+  const expenseRef = (listId, expenseId) => doc(db, 'lists', listId, 'expenses', expenseId);
+  const expensesCol = (listId) => collection(db, 'lists', listId, 'expenses');
 
   // Sin conexión, las promesas de escritura no se resuelven hasta que vuelve la señal,
   // pero el cambio ya se ve en la app. Por eso no se esperan.
@@ -164,12 +178,12 @@ async function cloudStore(config) {
   return {
     mode: 'cloud',
     uid,
-    async createList(id, name, myName) {
+    async createList(id, name, myName, type = 'shopping') {
       const now = Date.now();
       const code = newId(12);
       const b = writeBatch(db);
       b.set(listRef(id), {
-        name, type: 'shopping', owner: uid, inviteCode: code, createdBy: myName, createdAt: now, updatedAt: now,
+        name, type, owner: uid, inviteCode: code, createdBy: myName, createdAt: now, updatedAt: now,
       });
       b.set(memberRef(id, uid), { name: myName, code, joinedAt: now });
       const p = b.commit();
@@ -180,18 +194,19 @@ async function cloudStore(config) {
       fire(setDoc(listRef(id), { name, updatedAt: Date.now() }, { merge: true }));
     },
     watchList(id, cb) {
-      let list, items, members;
-      const cacheFlags = { list: true, items: true, members: true };
+      let list, items, expenses, members;
+      const cacheFlags = { list: true, items: true, expenses: true, members: true };
       let stopped = false;
       const out = () => {
-        if (stopped || list === undefined || items === undefined || members === undefined) return;
+        if (stopped || [list, items, expenses, members].includes(undefined)) return;
         cb({
           list,
           items,
+          expenses,
           members,
           missing: list === null && !cacheFlags.list,
           denied: false,
-          fromCache: cacheFlags.list || cacheFlags.items || cacheFlags.members,
+          fromCache: Object.values(cacheFlags).some(Boolean),
         });
       };
       const unsubs = [];
@@ -201,19 +216,31 @@ async function cloudStore(config) {
         stopAll();
         if (err.code === 'permission-denied') {
           // No soy miembro (o la lista no existe: para quien no es miembro no se distingue).
-          cb({ list: null, items: [], members: [], missing: false, denied: true, fromCache: false });
+          cb({ list: null, items: [], expenses: [], members: [], missing: false, denied: true, fromCache: false });
         } else {
           console.error(err);
         }
       };
+      // Primero la lista y los miembros; cuando se sabe el tipo de lista, se escucha
+      // solo su colección (productos o gastos). La otra queda vacía.
+      let contentFor = null;
+      const watchContent = (type) => {
+        if (contentFor === type) return;
+        contentFor = type;
+        const isExp = type === 'expenses';
+        if (isExp) { items = []; cacheFlags.items = false; } else { expenses = []; cacheFlags.expenses = false; }
+        const col = isExp ? expensesCol(id) : itemsCol(id);
+        unsubs.push(onSnapshot(col, { includeMetadataChanges: true }, (s) => {
+          const docs = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+          if (isExp) { expenses = docs; cacheFlags.expenses = s.metadata.fromCache; } else { items = docs; cacheFlags.items = s.metadata.fromCache; }
+          out();
+        }, onErr));
+      };
       unsubs.push(onSnapshot(listRef(id), { includeMetadataChanges: true }, (s) => {
         list = s.exists() ? { id: s.id, ...s.data() } : null;
         cacheFlags.list = s.metadata.fromCache;
-        out();
-      }, onErr));
-      unsubs.push(onSnapshot(itemsCol(id), { includeMetadataChanges: true }, (s) => {
-        items = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-        cacheFlags.items = s.metadata.fromCache;
+        if (list) watchContent(list.type === 'expenses' ? 'expenses' : 'shopping');
+        else if (!s.metadata.fromCache) { items = []; expenses = []; }
         out();
       }, onErr));
       unsubs.push(onSnapshot(membersCol(id), { includeMetadataChanges: true }, (s) => {
@@ -232,6 +259,12 @@ async function cloudStore(config) {
     async clearBought(listId, ids) {
       batches(ids.map((itemId) => (b) => b.delete(itemRef(listId, itemId))));
     },
+    async putExpense(listId, expenseId, fields) {
+      fire(setDoc(expenseRef(listId, expenseId), { ...fields, updatedAt: Date.now() }, { merge: true }));
+    },
+    async deleteExpense(listId, expenseId) {
+      fire(deleteDoc(expenseRef(listId, expenseId)));
+    },
     async join(listId, code, myName) {
       // Se espera la confirmación del servidor: si el código no es válido, falla acá.
       await setDoc(memberRef(listId, uid), { name: myName, code, joinedAt: Date.now() });
@@ -248,11 +281,14 @@ async function cloudStore(config) {
     async resetInvite(listId) {
       fire(setDoc(listRef(listId), { inviteCode: newId(12), updatedAt: Date.now() }, { merge: true }));
     },
-    async deleteList(listId, itemIds, memberUids) {
-      // Primero los productos; al final, en un mismo lote, los miembros y la lista.
-      batches(itemIds.map((itemId) => (b) => b.delete(itemRef(listId, itemId))));
+    async deleteList(listId, { items = [], expenses = [], members = [] }) {
+      // Primero productos y gastos; al final, en un mismo lote, los miembros y la lista.
+      batches([
+        ...items.map((itemId) => (b) => b.delete(itemRef(listId, itemId))),
+        ...expenses.map((expenseId) => (b) => b.delete(expenseRef(listId, expenseId))),
+      ]);
       const b = writeBatch(db);
-      memberUids.forEach((m) => b.delete(memberRef(listId, m)));
+      members.forEach((m) => b.delete(memberRef(listId, m)));
       b.delete(listRef(listId));
       fire(b.commit());
     },

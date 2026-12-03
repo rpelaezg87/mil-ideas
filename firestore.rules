@@ -9,6 +9,8 @@ rules_version = '2';
 //   inviteCode de la lista. El creador puede cambiar ese código (el enlace anterior
 //   deja de funcionar) y quitar miembros.
 // - No se permite listar todas las listas.
+// - Tipos de lista: 'shopping' (lista de compras, con items) y
+//   'expenses' (gastos compartidos, con expenses).
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
@@ -23,7 +25,7 @@ service cloud.firestore {
       function validList(d) {
         return d.keys().hasOnly(['name', 'type', 'owner', 'inviteCode', 'createdBy', 'createdAt', 'updatedAt'])
           && str(d.name, 1, 80)
-          && d.type == 'shopping'
+          && d.type in ['shopping', 'expenses']
           && d.owner is string
           && str(d.inviteCode, 16, 64)
           && str(d.createdBy, 0, 40)
@@ -44,6 +46,7 @@ service cloud.firestore {
       allow update: if isMember(listId)
         && validList(request.resource.data)
         && request.resource.data.owner == resource.data.owner
+        && request.resource.data.type == resource.data.type
         && request.resource.data.createdAt == resource.data.createdAt
         && (request.resource.data.inviteCode == resource.data.inviteCode || resource.data.owner == me());
 
@@ -94,6 +97,28 @@ service cloud.firestore {
 
         allow read: if isMember(listId);
         allow create, update: if isMember(listId) && validItem(request.resource.data);
+        allow delete: if isMember(listId);
+      }
+
+      // Gastos compartidos. kind 'expense' = un gasto dividido entre `split`;
+      // kind 'settlement' = un pago de `paidBy` a la única persona en `split`.
+      match /expenses/{expenseId} {
+        function validExpense(d) {
+          return d.keys().hasOnly(['kind', 'description', 'amount', 'paidBy', 'split', 'names', 'date', 'createdBy', 'createdAt', 'updatedAt'])
+            && d.kind in ['expense', 'settlement']
+            && str(d.description, 0, 120)
+            && d.amount is number && d.amount > 0 && d.amount < 1000000000
+            && str(d.paidBy, 1, 128)
+            && d.split is list && d.split.size() >= 1 && d.split.size() <= 50
+            && d.names is map && d.names.size() <= 51
+            && d.date is string && d.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+            && str(d.createdBy, 0, 40)
+            && d.createdAt is number && d.updatedAt is number
+            && (d.kind == 'expense' || (d.split.size() == 1 && d.split[0] != d.paidBy));
+        }
+
+        allow read: if isMember(listId);
+        allow create, update: if isMember(listId) && validExpense(request.resource.data);
         allow delete: if isMember(listId);
       }
     }

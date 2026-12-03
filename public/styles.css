@@ -366,7 +366,7 @@ body.offline .topbar::after {
 #toast {
   position: fixed;
   left: 50%;
-  top: calc(var(--safe-top) + 12px);
+  top: calc(var(--safe-top) + 68px);
   z-index: 40;
   transform: translate(-50%, -12px);
   max-width: calc(100% - 32px);
@@ -440,3 +440,38 @@ body.offline .topbar::after {
   font-weight: 600;
   vertical-align: 1px;
 }
+
+/* ---------- gastos compartidos ---------- */
+
+:root { --pos: #2f7d5b; --neg: #b93d2a; }
+@media (prefers-color-scheme: dark) { :root { --pos: #5cba8d; --neg: #ec7a66; } }
+.pos { color: var(--pos); }
+.neg { color: var(--neg); }
+.summary .big.pos { color: var(--pos); }
+.summary .big.neg { color: var(--neg); }
+
+.exp-icon {
+  width: 52px;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+}
+.exp-icon svg { width: 20px; height: 20px; }
+.settlement .exp-icon { color: var(--accent); }
+.item-price.stacked { display: flex; flex-direction: column; align-items: flex-end; }
+.item-price.stacked small { font-size: 12px; font-weight: 500; }
+.item-body.static { cursor: default; }
+
+.settle-row { padding-left: 16px; gap: 10px; }
+.settle-text { flex: 1; min-width: 0; padding: 12px 0; }
+.settle-row .btn.small { flex: none; }
+
+.balances .avatar { margin: 0 10px 0 14px; }
+
+.date-label { text-transform: capitalize; color: var(--muted); font-weight: 600; }
+.field-head { display: flex; justify-content: space-between; align-items: baseline; }
+.field-head .link { padding: 0; }
+.field .chips.tight { margin-top: 2px; }
+.field .chip { font-weight: 500; }

@@ -1,11 +1,15 @@
 # Mil Ideas
 
-App instalable en cualquier teléfono (iPhone y Android) con herramientas útiles para gestionar en grupo.
-Primera herramienta: **lista de compras compartida**. Cada producto tiene nombre, cantidad, precio y lugar donde comprarlo.
+App instalable en cualquier teléfono (iPhone y Android) con herramientas útiles para gestionar en grupo:
+
+- **Lista de compras compartida:** cada producto tiene nombre, cantidad, precio y lugar donde comprarlo.
+- **Gastos compartidos:** quién pagó, cuánto y entre quiénes se divide; la app calcula quién le debe a quién.
 
 Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a la pantalla de inicio como cualquier app, sin pasar por App Store ni Google Play.
 
 ## Qué hace
+
+### Lista de compras
 
 - Crear listas de compras e invitar a otras personas con un enlace. Solo los miembros pueden ver la lista; el creador puede quitar miembros.
 - Ver los cambios de los demás en tiempo real.
@@ -16,6 +20,16 @@ Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a l
 - Seguir usándola sin señal: los cambios se envían cuando vuelve la conexión.
 - Tema claro y oscuro, adaptado a pantallas con notch.
 
+### Gastos compartidos
+
+- Crear un grupo (un viaje, la casa, una salida) e invitar a sus integrantes con un enlace.
+- Cargar cada gasto con descripción, monto, fecha, quién pagó y entre quiénes se divide en partes iguales.
+- Ver el saldo de cada persona: cuánto le deben o cuánto debe.
+- **Para quedar a mano:** la app sugiere la menor cantidad de pagos posible para que todos queden en cero. Con **Pagado** se registra el pago y los saldos se actualizan.
+- También se pueden registrar pagos sueltos desde el menú (⋯ → Registrar un pago).
+- Las cuentas se hacen en centavos, así que nunca se pierde ni sobra un centavo al dividir.
+- Si alguien sale del grupo, sus gastos y su saldo siguen figurando en las cuentas.
+
 ## Estructura
 
 ```
@@ -23,6 +37,7 @@ public/                 ← todo lo que se publica (sitio estático)
   index.html
   app.js                ← pantallas y lógica
   store.js              ← datos: modo local o Firebase
+  expenses.js           ← cálculos de gastos compartidos (saldos, pagos sugeridos)
   config.js             ← configuración de Firebase (null = modo local)
   styles.css
   sw.js                 ← service worker (funciona sin conexión)
@@ -88,4 +103,4 @@ Solo los **miembros** de una lista pueden verla y editarla. Esto lo hacen cumpli
 
 ## Próximas herramientas
 
-La pantalla de inicio ya tiene lugar para más herramientas: **Tareas** y **Gastos compartidos** aparecen como "Próximamente". Para sumar una nueva se agrega una tarjeta en `showHome()`, sus pantallas en `app.js` y sus funciones de datos en `store.js`, con las reglas que le correspondan en `firestore.rules`.
+La pantalla de inicio ya tiene lugar para más herramientas: **Tareas** aparece como "Próximamente". Para sumar una nueva se agrega una tarjeta en `showHome()`, sus pantallas en `app.js` y sus funciones de datos en `store.js`, con las reglas que le correspondan en `firestore.rules`.

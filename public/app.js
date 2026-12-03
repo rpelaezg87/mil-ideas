@@ -1,4 +1,5 @@
 import { createStore, newId } from './store.js';
+import { balances, settleUp, totalSpent, myShare, today, toCents } from './expenses.js';
 
 /* ------------------------------------------------------------- utilidades --- */
 
@@ -53,6 +54,8 @@ const icon = {
   cart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.4 11.2a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.2L21 8H6.2"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/></svg>',
   tasks: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>',
   wallet: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h11v4"/><path d="M4 7v10a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-2z"/><circle cx="16" cy="14" r="1.2"/></svg>',
+  receipt: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
   pin: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>',
 };
 
@@ -75,10 +78,17 @@ function rememberPlace(p) {
   const all = knownPlaces().filter((x) => x.toLowerCase() !== p.toLowerCase());
   ls.set('mi.places', [p, ...all].slice(0, 30));
 }
-function upsertMyList(id, name) {
+function upsertMyList(id, name, type) {
   const found = S.lists.find((l) => l.id === id);
-  if (found) { if (name && found.name !== name) { found.name = name; saveLists(); } return; }
-  S.lists.unshift({ id, name: name || 'Lista' });
+  if (found) {
+    if ((name && found.name !== name) || (type && found.type !== type)) {
+      if (name) found.name = name;
+      if (type) found.type = type;
+      saveLists();
+    }
+    return;
+  }
+  S.lists.unshift({ id, name: name || 'Lista', type: type || 'shopping' });
   saveLists();
 }
 
@@ -167,42 +177,47 @@ function showHome() {
 
       <h2 class="section-title">Herramientas</h2>
       <div class="tools">
-        <button class="tool" data-act="new-list">
+        <button class="tool" data-act="new-list" data-type="shopping">
           <span class="tool-icon">${icon.cart}</span>
           <span class="tool-name">Lista de compras</span>
           <span class="tool-desc">Qué comprar, cuánto cuesta y dónde</span>
+        </button>
+        <button class="tool" data-act="new-list" data-type="expenses">
+          <span class="tool-icon">${icon.wallet}</span>
+          <span class="tool-name">Gastos compartidos</span>
+          <span class="tool-desc">Quién pagó, cuánto y quién le debe a quién</span>
         </button>
         <div class="tool soon" aria-disabled="true">
           <span class="tool-icon">${icon.tasks}</span>
           <span class="tool-name">Tareas</span>
           <span class="tool-desc">Próximamente</span>
         </div>
-        <div class="tool soon" aria-disabled="true">
-          <span class="tool-icon">${icon.wallet}</span>
-          <span class="tool-name">Gastos compartidos</span>
-          <span class="tool-desc">Próximamente</span>
-        </div>
       </div>
 
       <div class="section-head">
-        <h2 class="section-title">Mis listas</h2>
+        <h2 class="section-title">Mis listas y grupos</h2>
         ${S.store.mode === 'cloud' ? '<button class="link" data-act="join">Unirme con un enlace</button>' : ''}
       </div>
       ${S.lists.length ? `<ul class="lists">${S.lists.map((l) => {
         const s = summaries[l.id];
-        const meta = s
-          ? (s.pending ? `${s.pending} por comprar${s.pendingTotal ? ` · ${money(s.pendingTotal)}` : ''}` : 'Todo comprado')
-          : 'Abrir';
+        const isExp = l.type === 'expenses';
+        let meta = 'Abrir';
+        if (s && isExp) {
+          meta = s.myBalance > 0 ? `Te deben ${money(s.myBalance / 100)}`
+            : s.myBalance < 0 ? `Debes ${money(-s.myBalance / 100)}` : 'Estás al día';
+        } else if (s) {
+          meta = s.pending ? `${s.pending} por comprar${s.pendingTotal ? ` · ${money(s.pendingTotal)}` : ''}` : 'Todo comprado';
+        }
         return `
           <li><a class="list-row" href="#/l/${esc(l.id)}">
-            <span class="list-icon">${icon.cart}</span>
+            <span class="list-icon">${isExp ? icon.wallet : icon.cart}</span>
             <span class="list-text"><strong>${esc(l.name)}</strong><span class="muted">${esc(meta)}</span></span>
             <span class="chev" aria-hidden="true">›</span>
           </a></li>`;
       }).join('')}</ul>` : `
         <div class="empty">
-          <p>Aún no tienes listas.</p>
-          <button class="btn primary" data-act="new-list">${icon.plus} Crear una lista</button>
+          <p>Aún no tienes listas ni grupos.</p>
+          <p class="muted">Elige una herramienta para empezar.</p>
         </div>`}
     </main>`;
 }
@@ -218,7 +233,10 @@ function openList(id, { force = false } = {}) {
   stopWatching();
   S.filter = 'all';
   const cachedName = S.lists.find((l) => l.id === id)?.name;
-  S.view = { id, list: cachedName ? { id, name: cachedName } : null, items: [], members: [], loading: true };
+  const cachedType = S.lists.find((l) => l.id === id)?.type;
+  S.view = {
+    id, list: cachedName ? { id, name: cachedName, type: cachedType } : null, items: [], expenses: [], members: [], loading: true,
+  };
   renderList();
   S.unwatch = S.store.watchList(id, (snap) => {
     if (S.view?.id !== id) return;
@@ -226,8 +244,8 @@ function openList(id, { force = false } = {}) {
     if (!snap.fromCache) deniedRetries.delete(id);
     S.view = { id, ...snap, loading: false };
     if (snap.list) {
-      upsertMyList(id, snap.list.name);
-      saveSummary(id, snap.items);
+      upsertMyList(id, snap.list.name, snap.list.type);
+      saveSummary(id, snap);
       if (!snap.fromCache) ls.del(`mi.invite.${id}`);
       // Mantener mi nombre al día en la lista de miembros.
       const mine = snap.members.find((m) => m.uid === S.store.uid);
@@ -261,7 +279,7 @@ async function onDenied(id) {
   try {
     await S.store.join(id, code, S.me);
     ls.del(`mi.invite.${id}`);
-    toast('Te uniste a la lista');
+    toast('¡Listo, te uniste!');
     if (S.view?.id === id) openList(id, { force: true });
   } catch (err) {
     console.error(err);
@@ -278,12 +296,19 @@ async function onDenied(id) {
 
 const isOwner = () => S.store.mode === 'local' || S.view?.list?.owner === S.store.uid;
 
-function saveSummary(id, items) {
-  const pending = items.filter((i) => !i.bought);
+function saveSummary(id, snap) {
   const all = ls.get('mi.summaries', {});
-  all[id] = { pending: pending.length, pendingTotal: pending.reduce((s, i) => s + subtotal(i), 0) };
+  if (snap.list.type === 'expenses') {
+    all[id] = { myBalance: balances(snap.expenses).get(S.store.uid) || 0 };
+  } else {
+    const pending = snap.items.filter((i) => !i.bought);
+    all[id] = { pending: pending.length, pendingTotal: pending.reduce((s, i) => s + subtotal(i), 0) };
+  }
   ls.set('mi.summaries', all);
 }
+
+const isExpenses = () => S.view?.list?.type === 'expenses';
+const noun = () => (isExpenses() ? 'grupo' : 'lista');
 
 function renderList() {
   const v = S.view;
@@ -318,6 +343,8 @@ function renderList() {
       </div></main>`;
     return;
   }
+
+  if (v.list.type === 'expenses') return renderExpenses();
 
   const items = v.items;
   const places = [...new Set(items.map((i) => i.place).filter(Boolean))].sort(byName);
@@ -441,6 +468,365 @@ function itemRow(i) {
       </button>
       <span class="item-price">${i.price != null ? money(subtotal(i)) : '<span class="muted">—</span>'}</span>
     </li>`;
+}
+
+/* --------------------------------------------------------- gastos compartidos --- */
+
+// Nombres de todos los que aparecen en el grupo (incluye a quienes ya salieron).
+function peopleNames(v) {
+  const names = new Map();
+  v.expenses.forEach((e) => Object.entries(e.names || {}).forEach(([uid, n]) => names.set(uid, n)));
+  v.members.forEach((m) => names.set(m.uid, m.name));
+  return names;
+}
+
+function expenseDateLabel(d) {
+  if (d === today()) return 'Hoy';
+  const [y, m, day] = d.split('-').map(Number);
+  const date = new Date(y, m - 1, day);
+  const yest = new Date();
+  yest.setDate(yest.getDate() - 1);
+  if (date.toDateString() === yest.toDateString()) return 'Ayer';
+  const opts = { weekday: 'long', day: 'numeric', month: 'short' };
+  if (y !== new Date().getFullYear()) opts.year = 'numeric';
+  return new Intl.DateTimeFormat('es', opts).format(date);
+}
+
+function renderExpenses() {
+  const v = S.view;
+  const me = S.store.uid;
+  const names = peopleNames(v);
+  const memberIds = new Set(v.members.map((m) => m.uid));
+  const who = (uid) => (uid === me ? 'Tú' : esc(names.get(uid) || 'Alguien') + (memberIds.has(uid) ? '' : ' <span class="muted">(salió)</span>'));
+  const bal = balances(v.expenses);
+  const myBal = bal.get(me) || 0;
+  const plan = settleUp(bal);
+  const total = totalSpent(v.expenses);
+
+  const people = [...new Set([...v.members.map((m) => m.uid), ...bal.keys()])]
+    .filter((uid) => memberIds.has(uid) || bal.get(uid))
+    .sort((a, b) => (bal.get(b) || 0) - (bal.get(a) || 0));
+
+  // Gastos agrupados por fecha (más recientes primero).
+  const sorted = v.expenses.slice().sort((a, b) => (
+    b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)
+  ));
+  const byDate = new Map();
+  sorted.forEach((e) => {
+    if (!byDate.has(e.date)) byDate.set(e.date, []);
+    byDate.get(e.date).push(e);
+  });
+
+  const settleText = (from, to) => {
+    if (from === me) return `Le pagas a <strong>${who(to)}</strong>`;
+    if (to === me) return `<strong>${who(from)}</strong> te paga`;
+    return `<strong>${who(from)}</strong> le paga a <strong>${who(to)}</strong>`;
+  };
+
+  const expenseRow = (e) => {
+    if (e.kind === 'settlement') {
+      const to = e.split[0];
+      const text = e.paidBy === me ? `Le pagaste a ${who(to)}` : to === me ? `${who(e.paidBy)} te pagó` : `${who(e.paidBy)} le pagó a ${who(to)}`;
+      return `
+        <li class="item expense settlement">
+          <span class="exp-icon">${icon.swap}</span>
+          <button class="item-body" data-act="edit-expense" data-id="${esc(e.id)}">
+            <span class="item-name">${text}</span>
+            <span class="item-meta">Pago</span>
+          </button>
+          <span class="item-price">${money(e.amount)}</span>
+        </li>`;
+    }
+    const n = e.split.length;
+    const everyone = n === v.members.length && e.split.every((u) => memberIds.has(u));
+    const mine = myShare(e, me);
+    let effect = '';
+    if (e.paidBy === me) {
+      const lent = toCents(e.amount) - mine;
+      effect = lent > 0 ? `<span class="pos">prestaste ${money(lent / 100)}</span>` : '';
+    } else if (mine) {
+      effect = `<span class="neg">te toca ${money(mine / 100)}</span>`;
+    }
+    return `
+      <li class="item expense">
+        <span class="exp-icon">${icon.receipt}</span>
+        <button class="item-body" data-act="edit-expense" data-id="${esc(e.id)}">
+          <span class="item-name">${esc(e.description || 'Gasto')}</span>
+          <span class="item-meta">${e.paidBy === me ? 'Pagaste' : `Pagó ${who(e.paidBy)}`} · ${everyone ? 'entre todos' : n === 1 ? `solo ${e.split[0] === me ? 'tú' : who(e.split[0])}` : `entre ${n}`}</span>
+        </button>
+        <span class="item-price stacked">${money(e.amount)}${effect ? `<small>${effect}</small>` : ''}</span>
+      </li>`;
+  };
+
+  const balClass = myBal > 0 ? 'pos' : myBal < 0 ? 'neg' : '';
+  app.innerHTML = `
+    ${listHeader(v.list.name, true)}
+    <main class="content list-content">
+      <section class="summary card">
+        <div class="summary-main">
+          <div>
+            <p class="eyebrow">${myBal > 0 ? 'Te deben' : myBal < 0 ? 'Debes' : 'Tu saldo'}</p>
+            <p class="big ${balClass}">${myBal ? money(Math.abs(myBal) / 100) : 'Al día'}</p>
+          </div>
+          <div class="summary-side">
+            <p class="muted">Total gastado</p>
+            <p><strong>${money(total / 100)}</strong></p>
+          </div>
+        </div>
+      </section>
+
+      ${S.store.mode === 'cloud' ? membersRow(v.members) : ''}
+
+      ${v.members.length < 2 && S.store.mode === 'cloud' ? `
+        <section class="card hint-card">
+          <p>Invita a las personas del grupo para poder dividir los gastos entre todos.</p>
+          <button class="link" data-act="share">Invitar</button>
+        </section>` : ''}
+
+      ${plan.length ? `
+        <section class="group">
+          <h3 class="group-title">${icon.swap}<span>Para quedar a mano</span></h3>
+          <ul class="items">${plan.map((p) => `
+            <li class="item settle-row">
+              <span class="settle-text">${settleText(p.from, p.to)}</span>
+              <span class="item-price">${money(p.cents / 100)}</span>
+              <button class="btn small" data-act="settle" data-from="${esc(p.from)}" data-to="${esc(p.to)}" data-cents="${p.cents}">Pagado</button>
+            </li>`).join('')}
+          </ul>
+        </section>` : (v.expenses.length ? '<p class="all-done">Todos están a mano.</p>' : '')}
+
+      ${people.length > 1 && v.expenses.length ? `
+        <section class="group">
+          <h3 class="group-title">${icon.wallet}<span>Saldos</span></h3>
+          <ul class="items balances">${people.map((uid) => {
+            const c = bal.get(uid) || 0;
+            return `
+              <li class="item">
+                <span class="avatar">${esc(initials(uid === me ? S.me : names.get(uid)))}</span>
+                <span class="item-body static"><span class="item-name">${who(uid)}</span></span>
+                <span class="item-price ${c > 0 ? 'pos' : c < 0 ? 'neg' : 'muted'}">${c > 0 ? `+${money(c / 100)}` : c < 0 ? `−${money(-c / 100)}` : 'al día'}</span>
+              </li>`;
+          }).join('')}</ul>
+        </section>` : ''}
+
+      ${!v.expenses.length ? `
+        <div class="empty">
+          <p>Aún no hay gastos.</p>
+          <p class="muted">Agrega cada gasto con quién lo pagó y entre quiénes se divide. La app calcula quién le debe a quién.</p>
+        </div>` : ''}
+
+      ${[...byDate.entries()].map(([d, list]) => `
+        <section class="group">
+          <h3 class="group-title"><span class="date-label">${esc(expenseDateLabel(d))}</span></h3>
+          <ul class="items">${list.map(expenseRow).join('')}</ul>
+        </section>`).join('')}
+    </main>
+    <button class="fab" data-act="add">${icon.plus}<span>Agregar gasto</span></button>`;
+}
+
+// Opciones de personas para elegir en los formularios: miembros actuales, más quien
+// figure en el gasto que se edita aunque ya haya salido.
+function personOptions(v, extra = []) {
+  const names = peopleNames(v);
+  const ids = [...new Set([...v.members.map((m) => m.uid), ...extra])];
+  return ids
+    .map((uid) => ({ uid, name: uid === S.store.uid ? `${S.me} (tú)` : names.get(uid) || 'Alguien' }))
+    .sort((a, b) => (a.uid === S.store.uid ? -1 : b.uid === S.store.uid ? 1 : byName(a.name, b.name)));
+}
+
+const namesFor = (v, uids) => {
+  const names = peopleNames(v);
+  return Object.fromEntries([...new Set(uids)].map((u) => [u, (u === S.store.uid ? S.me : names.get(u) || 'Alguien').slice(0, 40)]));
+};
+
+function expenseSheet(e) {
+  const v = S.view;
+  const isNew = !e;
+  const opts = personOptions(v, e ? [e.paidBy, ...e.split] : []);
+  let paidBy = e?.paidBy || S.store.uid;
+  let split = new Set(e?.split || v.members.map((m) => m.uid));
+
+  openSheet(`
+    <form class="sheet-form" novalidate>
+      <h2>${isNew ? 'Agregar gasto' : 'Editar gasto'}</h2>
+      <label class="field">
+        <span>Descripción</span>
+        <input name="description" maxlength="120" autocomplete="off" placeholder="Ej: Supermercado, Nafta, Cena" enterkeyhint="next" value="${esc(e?.description)}">
+      </label>
+      <div class="row">
+        <label class="field">
+          <span>Monto</span>
+          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${e ? esc(nf.format(e.amount)) : ''}">
+        </label>
+        <label class="field">
+          <span>Fecha</span>
+          <input name="date" type="date" value="${esc(e?.date || today())}">
+        </label>
+      </div>
+      <div class="field">
+        <span>Pagó</span>
+        <div class="chips tight" data-group="paid">${opts.map((o) => `<button type="button" class="chip" data-uid="${esc(o.uid)}">${esc(o.name)}</button>`).join('')}</div>
+      </div>
+      <div class="field">
+        <span class="field-head">Dividir entre <button type="button" class="link" data-all>Todos</button></span>
+        <div class="chips tight" data-group="split">${opts.map((o) => `<button type="button" class="chip" data-uid="${esc(o.uid)}">${esc(o.name)}</button>`).join('')}</div>
+        <span class="muted small" data-each></span>
+      </div>
+      <p class="form-error" aria-live="polite"></p>
+      <div class="actions">
+        ${isNew ? '<button type="button" class="btn" data-close>Cancelar</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
+        <button type="submit" class="btn primary">${isNew ? 'Agregar' : 'Guardar'}</button>
+      </div>
+    </form>`, (sheet) => {
+    const form = $('form', sheet);
+    const err = $('.form-error', sheet);
+    const paidChips = sheet.querySelectorAll('[data-group="paid"] .chip');
+    const splitChips = sheet.querySelectorAll('[data-group="split"] .chip');
+    const each = $('[data-each]', sheet);
+
+    const refresh = () => {
+      paidChips.forEach((c) => {
+        c.classList.toggle('on', c.dataset.uid === paidBy);
+        c.setAttribute('aria-pressed', String(c.dataset.uid === paidBy));
+      });
+      splitChips.forEach((c) => {
+        c.classList.toggle('on', split.has(c.dataset.uid));
+        c.setAttribute('aria-pressed', String(split.has(c.dataset.uid)));
+      });
+      const amount = parseNum(form.amount.value);
+      each.textContent = amount > 0 && split.size
+        ? `${money(amount / split.size)} por persona${split.size > 1 ? ` (${split.size})` : ''}`
+        : split.size ? '' : 'Elige al menos una persona';
+    };
+    paidChips.forEach((c) => c.addEventListener('click', () => { paidBy = c.dataset.uid; refresh(); }));
+    splitChips.forEach((c) => c.addEventListener('click', () => {
+      if (split.has(c.dataset.uid)) split.delete(c.dataset.uid); else split.add(c.dataset.uid);
+      refresh();
+    }));
+    $('[data-all]', sheet).addEventListener('click', () => {
+      const all = v.members.map((m) => m.uid);
+      split = split.size === all.length && all.every((u) => split.has(u)) ? new Set() : new Set(all);
+      refresh();
+    });
+    form.amount.addEventListener('input', refresh);
+    refresh();
+    if (isNew) setTimeout(() => form.description.focus(), 60);
+
+    $('[data-delete]', sheet)?.addEventListener('click', () => {
+      if (!confirm(`¿Eliminar “${e.description || 'Gasto'}”?`)) return;
+      S.store.deleteExpense(v.id, e.id);
+      closeSheet();
+      toast('Gasto eliminado');
+    });
+
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const description = form.description.value.trim().slice(0, 120);
+      const amount = parseNum(form.amount.value);
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(form.date.value) ? form.date.value : today();
+      if (!(amount > 0) || amount >= 1e9) { err.textContent = 'Escribe un monto mayor que 0.'; form.amount.focus(); return; }
+      if (!split.size) { err.textContent = 'Elige entre quiénes se divide.'; return; }
+      const splitArr = [...split];
+      const fields = {
+        kind: 'expense',
+        description: description || 'Gasto',
+        amount: Math.round(amount * 100) / 100,
+        paidBy,
+        split: splitArr,
+        names: namesFor(v, [paidBy, ...splitArr]),
+        date,
+      };
+      if (isNew) {
+        S.store.putExpense(v.id, newId(10), { ...fields, createdBy: S.me, createdAt: Date.now() });
+        toast(`Se agregó “${fields.description}”`);
+      } else {
+        S.store.putExpense(v.id, e.id, fields);
+      }
+      closeSheet();
+    });
+  });
+}
+
+// Registrar un pago entre dos personas (para saldar deudas).
+function settlementSheet(e, suggested = null) {
+  const v = S.view;
+  const isNew = !e;
+  const opts = personOptions(v, e ? [e.paidBy, e.split[0]] : suggested ? [suggested.from, suggested.to] : []);
+  let from = e?.paidBy || suggested?.from || S.store.uid;
+  let to = e?.split[0] || suggested?.to || opts.find((o) => o.uid !== from)?.uid || '';
+  const amount = e ? e.amount : suggested ? suggested.cents / 100 : null;
+
+  openSheet(`
+    <form class="sheet-form" novalidate>
+      <h2>${isNew ? 'Registrar un pago' : 'Editar pago'}</h2>
+      <p class="muted small">Anota cuando alguien le devuelve dinero a otro, para que se actualicen los saldos.</p>
+      <div class="field">
+        <span>Quién paga</span>
+        <div class="chips tight" data-group="from">${opts.map((o) => `<button type="button" class="chip" data-uid="${esc(o.uid)}">${esc(o.name)}</button>`).join('')}</div>
+      </div>
+      <div class="field">
+        <span>A quién</span>
+        <div class="chips tight" data-group="to">${opts.map((o) => `<button type="button" class="chip" data-uid="${esc(o.uid)}">${esc(o.name)}</button>`).join('')}</div>
+      </div>
+      <div class="row">
+        <label class="field">
+          <span>Monto</span>
+          <input name="amount" inputmode="decimal" autocomplete="off" placeholder="$ 0" value="${amount != null ? esc(nf2.format(amount).replace(/,00$/, '')) : ''}">
+        </label>
+        <label class="field">
+          <span>Fecha</span>
+          <input name="date" type="date" value="${esc(e?.date || today())}">
+        </label>
+      </div>
+      <p class="form-error" aria-live="polite"></p>
+      <div class="actions">
+        ${isNew ? '<button type="button" class="btn" data-close>Cancelar</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
+        <button type="submit" class="btn primary">${isNew ? 'Registrar' : 'Guardar'}</button>
+      </div>
+    </form>`, (sheet) => {
+    const form = $('form', sheet);
+    const err = $('.form-error', sheet);
+    const fromChips = sheet.querySelectorAll('[data-group="from"] .chip');
+    const toChips = sheet.querySelectorAll('[data-group="to"] .chip');
+    const refresh = () => {
+      fromChips.forEach((c) => c.classList.toggle('on', c.dataset.uid === from));
+      toChips.forEach((c) => c.classList.toggle('on', c.dataset.uid === to));
+    };
+    fromChips.forEach((c) => c.addEventListener('click', () => { from = c.dataset.uid; if (to === from) to = ''; refresh(); }));
+    toChips.forEach((c) => c.addEventListener('click', () => { to = c.dataset.uid; if (to === from) from = ''; refresh(); }));
+    refresh();
+
+    $('[data-delete]', sheet)?.addEventListener('click', () => {
+      if (!confirm('¿Eliminar este pago? Los saldos volverán a como estaban antes.')) return;
+      S.store.deleteExpense(v.id, e.id);
+      closeSheet();
+      toast('Pago eliminado');
+    });
+
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const amt = parseNum(form.amount.value);
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(form.date.value) ? form.date.value : today();
+      if (!from || !to || from === to) { err.textContent = 'Elige quién paga y a quién (dos personas distintas).'; return; }
+      if (!(amt > 0) || amt >= 1e9) { err.textContent = 'Escribe un monto mayor que 0.'; form.amount.focus(); return; }
+      const fields = {
+        kind: 'settlement',
+        description: '',
+        amount: Math.round(amt * 100) / 100,
+        paidBy: from,
+        split: [to],
+        names: namesFor(v, [from, to]),
+        date,
+      };
+      if (isNew) {
+        S.store.putExpense(v.id, newId(10), { ...fields, createdBy: S.me, createdAt: Date.now() });
+        toast('Pago registrado');
+      } else {
+        S.store.putExpense(v.id, e.id, fields);
+      }
+      closeSheet();
+    });
+  });
 }
 
 /* ------------------------------------------------------------------ hojas --- */
@@ -591,14 +977,15 @@ function menuSheet() {
   const boughtCount = v.items.filter((i) => i.bought).length;
   openSheet(`
     <div class="menu">
-      <button data-m="rename">Cambiar nombre de la lista</button>
+      <button data-m="rename">Cambiar nombre</button>
+      ${isExpenses() ? '<button data-m="settle">Registrar un pago</button>' : ''}
       ${S.store.mode === 'cloud' ? `<button data-m="share">Invitar a alguien</button>
       <button data-m="members">Miembros (${v.members.length})</button>` : ''}
       ${boughtCount ? `<button data-m="clear">Quitar comprados (${boughtCount})</button>` : ''}
       <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
       ${isOwner()
-    ? '<button data-m="delete" class="danger">Eliminar lista para todos</button>'
-    : '<button data-m="leave" class="danger">Salir de esta lista</button>'}
+    ? `<button data-m="delete" class="danger">Eliminar ${noun()} para todos</button>`
+    : `<button data-m="leave" class="danger">Salir de ${isExpenses() ? 'este grupo' : 'esta lista'}</button>`}
       <button data-close class="cancel">Cancelar</button>
     </div>`, (sheet) => {
     sheet.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => {
@@ -609,6 +996,7 @@ function menuSheet() {
       if (m === 'clear') clearBought();
       if (m === 'me') meSheet();
       if (m === 'members') membersSheet();
+      if (m === 'settle') settlementSheet(null);
       if (m === 'leave') leaveList();
       if (m === 'delete') deleteList();
     }));
@@ -641,7 +1029,9 @@ function membersSheet() {
       </div>
     </div>`, (sheet) => {
     sheet.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', () => {
-      if (!confirm(`¿Quitar a ${b.dataset.name} de la lista? Ya no podrá verla ni editarla.`)) return;
+      const debt = isExpenses() ? balances(v.expenses).get(b.dataset.remove) || 0 : 0;
+      const warn = debt ? ` Tiene un saldo pendiente de ${money(Math.abs(debt) / 100)}, que seguirá figurando en las cuentas.` : '';
+      if (!confirm(`¿Quitar a ${b.dataset.name}? Ya no podrá ver ni editar ${isExpenses() ? 'el grupo' : 'la lista'}.${warn}`)) return;
       S.store.removeMember(v.id, b.dataset.remove);
       closeSheet(true);
       toast(`Se quitó a ${b.dataset.name}`);
@@ -702,19 +1092,24 @@ function meSheet() {
   });
 }
 
-function newListSheet() {
+function newListSheet(type = 'shopping') {
+  const exp = type === 'expenses';
   textSheet({
-    title: 'Nueva lista de compras', label: 'Nombre', value: '', placeholder: 'Ej: Compras de la semana',
-    max: 80, submit: 'Crear',
+    title: exp ? 'Nuevo grupo de gastos' : 'Nueva lista de compras',
+    label: 'Nombre',
+    value: '',
+    placeholder: exp ? 'Ej: Viaje a la costa, Casa' : 'Ej: Compras de la semana',
+    max: 80,
+    submit: 'Crear',
     onSave: async (name) => {
       const id = newId(12);
       // Con conexión se espera a que el servidor confirme (así ya soy miembro al abrirla).
       // Sin conexión se sigue igual: la lista queda guardada y se envía después.
       await Promise.race([
-        S.store.createList(id, name, S.me).catch(() => {}),
+        S.store.createList(id, name, S.me, type).catch(() => {}),
         new Promise((r) => setTimeout(r, navigator.onLine ? 8000 : 0)),
       ]);
-      upsertMyList(id, name);
+      upsertMyList(id, name, type);
       go(`#/l/${id}`);
     },
   });
@@ -754,7 +1149,9 @@ function forgetList(id) {
 
 function leaveList() {
   const v = S.view;
-  if (!confirm('¿Salir de esta lista? Seguirá existiendo para los demás. Para volver vas a necesitar un enlace de invitación.')) return;
+  const debt = isExpenses() ? balances(v.expenses).get(S.store.uid) || 0 : 0;
+  const warn = debt ? ` Tienes un saldo pendiente de ${money(Math.abs(debt) / 100)}, que seguirá figurando en las cuentas del grupo.` : '';
+  if (!confirm(`¿Salir de ${isExpenses() ? 'este grupo' : 'esta lista'}? Seguirá existiendo para los demás. Para volver vas a necesitar un enlace de invitación.${warn}`)) return;
   stopWatching();
   S.store.leave(v.id);
   forgetList(v.id);
@@ -763,16 +1160,21 @@ function leaveList() {
 
 function deleteList() {
   const v = S.view;
+  const isExp = isExpenses();
   const others = v.members.length - 1;
   const msg = others > 0
-    ? `¿Eliminar “${v.list.name}” para todos? ${others === 1 ? 'La otra persona' : `Las otras ${others} personas`} también la perderán. No se puede deshacer.`
+    ? `¿Eliminar “${v.list.name}” para todos? ${others === 1 ? 'La otra persona' : `Las otras ${others} personas`} también ${isExp ? 'lo' : 'la'} perderán. No se puede deshacer.`
     : `¿Eliminar “${v.list.name}”? No se puede deshacer.`;
   if (!confirm(msg)) return;
   stopWatching();
-  S.store.deleteList(v.id, v.items.map((i) => i.id), v.members.map((m) => m.uid));
+  S.store.deleteList(v.id, {
+    items: v.items.map((i) => i.id),
+    expenses: v.expenses.map((e) => e.id),
+    members: v.members.map((m) => m.uid),
+  });
   forgetList(v.id);
   go('#/');
-  toast('Lista eliminada');
+  toast(isExp ? 'Grupo eliminado' : 'Lista eliminada');
 }
 
 /* ---------------------------------------------------------------- eventos --- */
@@ -784,9 +1186,16 @@ app.addEventListener('click', async (e) => {
   const v = S.view;
 
   if (act === 'home') go('#/');
-  if (act === 'new-list') newListSheet();
+  if (act === 'new-list') newListSheet(el.dataset.type);
   if (act === 'join') joinSheet();
-  if (act === 'add') itemSheet(null);
+  if (act === 'add') { if (isExpenses()) expenseSheet(null); else itemSheet(null); }
+  if (act === 'edit-expense') {
+    const e = v?.expenses.find((x) => x.id === el.dataset.id);
+    if (e) (e.kind === 'settlement' ? settlementSheet : expenseSheet)(e);
+  }
+  if (act === 'settle') {
+    settlementSheet(null, { from: el.dataset.from, to: el.dataset.to, cents: Number(el.dataset.cents) });
+  }
   if (act === 'share') shareSheet();
   if (act === 'menu') menuSheet();
   if (act === 'rename') renameSheet();
