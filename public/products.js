@@ -93,3 +93,31 @@ export function duplicates(items) {
   });
   return new Map([...byKey].filter(([, list]) => list.length > 1));
 }
+
+// Lugares: ícono según el tipo de comercio. Las cadenas conocidas se reconocen por su
+// nombre, pero se muestra el ícono del rubro (no logos de marcas).
+const PLACE = {
+  'tienda inglesa': '🛒', 'ta ta': '🛒', 'macro mercado': '🛒', 'el dorado': '🛒', 'el clon': '🏬',
+  'san roque': '💊', 'mercado libre': '📦', 'mercado agricola': '🧺',
+  tata: '🛒', disco: '🛒', devoto: '🛒', geant: '🛒', macromercado: '🛒', multiahorro: '🛒', kinko: '🛒',
+  super: '🛒', supermercado: '🛒', hiper: '🛒', hipermercado: '🛒', autoservicio: '🛒',
+  almacen: '🏪', kiosco: '🏪', quiosco: '🏪', chino: '🏪', minimercado: '🏪', despensa: '🏪', tienda: '🏬',
+  feria: '🧺', mercado: '🧺', verduleria: '🥬', fruteria: '🍎', carniceria: '🥩', polleria: '🍗',
+  pescaderia: '🐟', panaderia: '🥖', confiteria: '🍰', pasteleria: '🍰', heladeria: '🍦',
+  farmacia: '💊', farmashop: '💊', perfumeria: '🧴', ferreteria: '🔧', bazar: '🏬', libreria: '📚',
+  papeleria: '📚', veterinaria: '🐾', shopping: '🏬', online: '📦', amazon: '📦', temu: '📦', shein: '📦',
+  bodega: '🍷', vinoteca: '🍷', fiambreria: '🥓', rotiseria: '🍗', drogueria: '🧴', optica: '👓',
+};
+const PLACE_PHRASES = Object.keys(PLACE).filter((k) => k.includes(' ')).map((k) => k.split(' '));
+
+// Emoji del lugar, o '' si no se reconoce.
+export function placeEmoji(place) {
+  const w = words(place);
+  for (let i = 0; i < w.length; i++) {
+    for (const p of PLACE_PHRASES) {
+      if (p.every((x, j) => w[i + j] === x)) return PLACE[p.join(' ')];
+    }
+    if (Object.hasOwn(PLACE, w[i])) return PLACE[w[i]];
+  }
+  return '';
+}

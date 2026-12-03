@@ -1,7 +1,7 @@
 import { createStore, newId } from './store.js';
 import { balances, settleUp, totalSpent, myShare, today, toCents } from './expenses.js';
 import { dueBucket, sortTasks, dueText, taskStats, addDays } from './tasks.js';
-import { productEmoji, productKey, duplicates } from './products.js';
+import { productEmoji, productKey, duplicates, placeEmoji } from './products.js';
 
 /* ------------------------------------------------------------- utilidades --- */
 
@@ -237,6 +237,9 @@ function ring(pct, size = 44, label = true) {
       ${label ? `<span class="ring-label">${pct == null ? '—' : pct === 100 ? icon.check : `${p}%`}</span>` : ''}
     </span>`;
 }
+
+// Nombre de lugar con su ícono (🛒 súper, 🧺 feria, 💊 farmacia…) si se reconoce.
+const placeLabel = (p) => `${placeEmoji(p) ? `<span class="place-emoji" aria-hidden="true">${placeEmoji(p)}</span>` : ''}${esc(p)}`;
 
 const pctOf = (done, total) => (total ? Math.round((done / total) * 100) : null);
 
@@ -694,7 +697,7 @@ function paintList() {
   const chips = (places.length + (hasNoPlace ? 1 : 0)) > 1 ? `
     <nav class="chips" aria-label="Filtrar por lugar">
       <button class="chip ${S.filter === 'all' ? 'on' : ''}" data-act="filter" data-place="__all">Todos</button>
-      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${esc(p)} <span class="chip-count">${statText(p)}</span></button>`).join('')}
+      ${places.map((p) => `<button class="chip ${S.filter === p ? 'on' : ''}" data-act="filter" data-place="${esc(p)}">${placeLabel(p)} <span class="chip-count">${statText(p)}</span></button>`).join('')}
       ${hasNoPlace ? `<button class="chip ${S.filter === '' ? 'on' : ''}" data-act="filter" data-place="">Sin lugar <span class="chip-count">${statText('')}</span></button>` : ''}
     </nav>` : '';
 
@@ -747,7 +750,7 @@ function paintList() {
         const t = g.reduce((s, i) => s + subtotal(i), 0);
         return `
           <section class="group">
-            ${S.filter === 'all' ? `<h3 class="group-title">${icon.pin}<span>${esc(k || 'Sin lugar')}</span><span class="group-progress">${ring(pctOf(placeStats.get(k).bought, placeStats.get(k).total), 18, false)}${statText(k)}</span>${t ? `<span class="muted">${money(t)}</span>` : ''}</h3>` : ''}
+            ${S.filter === 'all' ? `<h3 class="group-title">${placeEmoji(k) ? `<span class="place-emoji" aria-hidden="true">${placeEmoji(k)}</span>` : icon.pin}<span>${esc(k || 'Sin lugar')}</span><span class="group-progress">${ring(pctOf(placeStats.get(k).bought, placeStats.get(k).total), 18, false)}${statText(k)}</span>${t ? `<span class="muted">${money(t)}</span>` : ''}</h3>` : ''}
             <ul class="items">${g.map(row).join('')}</ul>
           </section>`;
       }).join('')}
@@ -1570,7 +1573,7 @@ function itemSheet(item) {
         <span>Lugar</span>
         <input name="donde" maxlength="60" autocomplete="off" placeholder="Ej: Supermercado, Feria" value="${esc(lastPlace)}">
       </label>
-      ${places.length ? `<div class="chips tight">${places.map((p) => `<button type="button" class="chip" data-place="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
+      ${places.length ? `<div class="chips tight">${places.map((p) => `<button type="button" class="chip" data-place="${esc(p)}">${placeLabel(p)}</button>`).join('')}</div>` : ''}
       <p class="form-error" aria-live="polite"></p>
       <div class="actions">
         ${isNew ? '<button type="button" class="btn" data-close>Listo</button>' : '<button type="button" class="btn danger-ghost" data-delete>Eliminar</button>'}
