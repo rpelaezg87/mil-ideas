@@ -1,6 +1,7 @@
 import { createStore, newId } from './store.js';
 import { balances, settleUp, totalSpent, myShare, today, toCents } from './expenses.js';
 import { dueBucket, sortTasks, dueText, taskStats, addDays } from './tasks.js';
+import { productEmoji, productKey, duplicates } from './products.js';
 
 /* ------------------------------------------------------------- utilidades --- */
 
@@ -49,6 +50,7 @@ function toast(msg) {
 }
 
 const icon = {
+  copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
@@ -661,6 +663,11 @@ function paintList() {
   const noPrice = scopedPending.filter((i) => i.price == null).length;
   const progress = pctOf(scopedBought.length, scoped.length);
 
+  // Productos pendientes repetidos (mismo nombre, sin importar mayúsculas, tildes ni plural).
+  const dups = duplicates(items);
+  const dupIds = new Set([...dups.values()].flat().map((i) => i.id));
+  const row = (i) => itemRow(i, dupIds.has(i.id));
+
   // Avance por lugar (sobre todos los productos de ese lugar).
   const placeStats = new Map();
   items.forEach((i) => {
@@ -708,6 +715,13 @@ function paintList() {
 
       ${S.store.mode === 'cloud' ? membersRow(v.members) : ''}
 
+      ${dups.size ? `
+        <section class="card dup-card" role="status">
+          <span class="dup-icon" aria-hidden="true">${icon.copy}</span>
+          <p><strong>${dups.size === 1 ? 'Hay un producto repetido' : `Hay ${dups.size} productos repetidos`}:</strong>
+            ${[...dups.entries()].map(([k, list]) => `<button class="link" data-act="dup-search" data-q="${esc(k)}">${esc(list[0].name)} ×${list.length}</button>`).join(' ')}</p>
+        </section>` : ''}
+
       ${items.length >= 6 || S.q ? `
         <label class="search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
@@ -734,7 +748,7 @@ function paintList() {
         return `
           <section class="group">
             ${S.filter === 'all' ? `<h3 class="group-title">${icon.pin}<span>${esc(k || 'Sin lugar')}</span><span class="group-progress">${ring(pctOf(placeStats.get(k).bought, placeStats.get(k).total), 18, false)}${statText(k)}</span>${t ? `<span class="muted">${money(t)}</span>` : ''}</h3>` : ''}
-            <ul class="items">${g.map(itemRow).join('')}</ul>
+            <ul class="items">${g.map(row).join('')}</ul>
           </section>`;
       }).join('')}
 
@@ -743,7 +757,7 @@ function paintList() {
       ${bought.length ? `
         <section class="group bought">
           <h3 class="group-title">${icon.check}<span>En el carrito</span><span class="muted">${bought.length}</span></h3>
-          <ul class="items">${bought.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(itemRow).join('')}</ul>
+          <ul class="items">${bought.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(row).join('')}</ul>
           <button class="link danger" data-act="clear-bought">Quitar comprados de la lista</button>
         </section>` : ''}
     </main>
@@ -813,8 +827,9 @@ function listHeader(title, actions) {
     </header>`;
 }
 
-function itemRow(i) {
+function itemRow(i, repeated = false) {
   const details = [];
+  if (repeated) details.push('<span class="dup-badge">Repetido</span>');
   if (i.qty && i.qty !== 1) details.push(`${qtyText(i.qty)} ×${i.price != null ? ` ${money(i.price)}` : ''}`);
   if (i.bought && i.place && S.filter === 'all') details.push(esc(i.place));
   const who = i.bought ? (i.boughtBy ? `lo compró ${i.boughtBy}` : '') : (i.addedBy && i.addedBy !== S.me ? i.addedBy : '');
@@ -823,7 +838,7 @@ function itemRow(i) {
     <li class="item ${i.bought ? 'done' : ''}">
       <button class="check" data-act="toggle" data-id="${esc(i.id)}" aria-pressed="${i.bought ? 'true' : 'false'}" aria-label="${i.bought ? 'Marcar como pendiente' : 'Marcar como comprado'}: ${esc(i.name)}">${icon.check}</button>
       <button class="item-body" data-act="edit" data-id="${esc(i.id)}">
-        <span class="item-name">${esc(i.name)}</span>
+        <span class="item-name">${productEmoji(i.name) ? `<span class="item-emoji" aria-hidden="true">${productEmoji(i.name)}</span>` : ''}${esc(i.name)}</span>
         ${details.length ? `<span class="item-meta">${details.join(' · ')}</span>` : ''}
       </button>
       <span class="item-price">${i.price != null ? money(subtotal(i)) : '<span class="muted">—</span>'}</span>
@@ -1535,8 +1550,12 @@ function itemSheet(item) {
       <h2>${isNew ? 'Agregar producto' : 'Editar producto'}</h2>
       <label class="field">
         <span>Producto</span>
-        <input name="producto" required maxlength="120" autocomplete="off" placeholder="Ej: Leche" enterkeyhint="next" value="${esc(item?.name)}">
+        <span class="product-input">
+          <span class="item-emoji" data-emoji aria-hidden="true">${productEmoji(item?.name)}</span>
+          <input name="producto" required maxlength="120" autocomplete="off" placeholder="Ej: Leche" enterkeyhint="next" value="${esc(item?.name)}">
+        </span>
       </label>
+      <p class="dup-hint" data-dup aria-live="polite"></p>
       <div class="row">
         <label class="field">
           <span>Cantidad</span>
@@ -1565,6 +1584,24 @@ function itemSheet(item) {
     }));
     if (isNew) setTimeout(() => form.producto.focus(), 60);
 
+    // Ícono automático y aviso si el producto ya está pendiente en la lista.
+    const emojiEl = $('[data-emoji]', sheet);
+    const dupEl = $('[data-dup]', sheet);
+    const sameAs = (name) => {
+      const k = productKey(name);
+      return k ? S.view.items.filter((x) => !x.bought && x.id !== item?.id && productKey(x.name) === k) : [];
+    };
+    const refreshName = () => {
+      const name = form.producto.value;
+      emojiEl.textContent = productEmoji(name);
+      const same = sameAs(name);
+      dupEl.textContent = same.length
+        ? `Ya está en la lista: ${same.map((x) => `${x.name}${x.qty && x.qty !== 1 ? ` (${qtyText(x.qty)})` : ''}${x.place ? ` · ${x.place}` : ''}`).join(', ')}`
+        : '';
+    };
+    form.producto.addEventListener('input', refreshName);
+    refreshName();
+
     $('[data-delete]', sheet)?.addEventListener('click', () => {
       S.store.deleteItem(v.id, item.id);
       closeSheet();
@@ -1585,15 +1622,17 @@ function itemSheet(item) {
       ls.set('mi.lastPlace', place);
 
       if (isNew) {
+        const wasThere = sameAs(name).length > 0;
         S.store.putItem(v.id, newId(10), {
           name: name.slice(0, 120), qty, price, place,
           bought: false, addedBy: S.me, boughtBy: '', createdAt: Date.now(),
         });
-        toast(`Se agregó “${name}”`);
+        toast(wasThere ? `Se agregó “${name}” (ya estaba en la lista)` : `Se agregó “${name}”`);
         // Seguir agregando: se mantiene el lugar.
         form.producto.value = '';
         form.qty.value = '1';
         form.price.value = '';
+        refreshName();
         form.producto.focus();
       } else {
         S.store.putItem(v.id, item.id, { name: name.slice(0, 120), qty, price, place });
@@ -1956,6 +1995,7 @@ app.addEventListener('click', async (e) => {
   }
   if (act === 'person') { S.person = el.dataset.uid; renderList(); }
   if (act === 'period') { S.period = el.dataset.period; renderList(); }
+  if (act === 'dup-search') { S.q = el.dataset.q; S.filter = 'all'; renderList(); }
   if (act === 'clear-search') { S.q = ''; S.person = 'all'; S.period = 'all'; S.taskFilter = 'all'; renderList(); }
   if (act === 'home-type') {
     // Tocar el widget o el filtro activo lo desactiva.
