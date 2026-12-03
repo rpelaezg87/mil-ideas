@@ -967,7 +967,7 @@ function taskSheet(x) {
       <h2>${isNew ? 'Agregar tarea' : 'Editar tarea'}</h2>
       <label class="field">
         <span>Tarea</span>
-        <input name="title" maxlength="120" autocomplete="off" placeholder="Ej: Pagar la luz, Llevar el auto al taller" enterkeyhint="done" value="${esc(x?.title)}">
+        <input name="tarea" maxlength="120" autocomplete="off" placeholder="Ej: Pagar la luz, Llevar el auto al taller" enterkeyhint="done" value="${esc(x?.title)}">
       </label>
       <div class="field">
         <span>Quién se encarga</span>
@@ -1014,7 +1014,7 @@ function taskSheet(x) {
     form.due.addEventListener('change', () => { due = form.due.value; refresh(); });
     imp.addEventListener('click', () => { important = !important; refresh(); });
     refresh();
-    if (isNew) setTimeout(() => form.title.focus(), 60);
+    if (isNew) setTimeout(() => form.tarea.focus(), 60);
 
     $('[data-delete]', sheet)?.addEventListener('click', () => {
       S.store.deleteTask(v.id, x.id);
@@ -1024,8 +1024,8 @@ function taskSheet(x) {
 
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      const title = form.title.value.trim().slice(0, 120);
-      if (!title) { err.textContent = 'Escribe qué hay que hacer.'; form.title.focus(); return; }
+      const title = form.tarea.value.trim().slice(0, 120);
+      if (!title) { err.textContent = 'Escribe qué hay que hacer.'; form.tarea.focus(); return; }
       err.textContent = '';
       const dueVal = /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : '';
       const fields = {
@@ -1043,11 +1043,11 @@ function taskSheet(x) {
         });
         toast(`Se agregó “${title}”`);
         // Seguir agregando: se mantienen persona y fecha.
-        form.title.value = '';
+        form.tarea.value = '';
         form.notes.value = '';
         important = false;
         refresh();
-        form.title.focus();
+        form.tarea.focus();
       } else {
         S.store.putTask(v.id, x.id, fields);
         closeSheet();
@@ -1535,7 +1535,7 @@ function itemSheet(item) {
       <h2>${isNew ? 'Agregar producto' : 'Editar producto'}</h2>
       <label class="field">
         <span>Producto</span>
-        <input name="name" required maxlength="120" autocomplete="off" placeholder="Ej: Leche" enterkeyhint="next" value="${esc(item?.name)}">
+        <input name="producto" required maxlength="120" autocomplete="off" placeholder="Ej: Leche" enterkeyhint="next" value="${esc(item?.name)}">
       </label>
       <div class="row">
         <label class="field">
@@ -1549,7 +1549,7 @@ function itemSheet(item) {
       </div>
       <label class="field">
         <span>Lugar</span>
-        <input name="place" maxlength="60" autocomplete="off" placeholder="Ej: Supermercado, Feria" value="${esc(lastPlace)}">
+        <input name="donde" maxlength="60" autocomplete="off" placeholder="Ej: Supermercado, Feria" value="${esc(lastPlace)}">
       </label>
       ${places.length ? `<div class="chips tight">${places.map((p) => `<button type="button" class="chip" data-place="${esc(p)}">${esc(p)}</button>`).join('')}</div>` : ''}
       <p class="form-error" aria-live="polite"></p>
@@ -1561,9 +1561,9 @@ function itemSheet(item) {
     const form = $('form', sheet);
     const err = $('.form-error', sheet);
     sheet.querySelectorAll('.chip[data-place]').forEach((c) => c.addEventListener('click', () => {
-      form.place.value = c.dataset.place;
+      form.donde.value = c.dataset.place;
     }));
-    if (isNew) setTimeout(() => form.name.focus(), 60);
+    if (isNew) setTimeout(() => form.producto.focus(), 60);
 
     $('[data-delete]', sheet)?.addEventListener('click', () => {
       S.store.deleteItem(v.id, item.id);
@@ -1573,11 +1573,11 @@ function itemSheet(item) {
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const name = form.name.value.trim();
+      const name = form.producto.value.trim();
       const qty = parseNum(form.qty.value) ?? 1;
       const price = parseNum(form.price.value);
-      const place = form.place.value.trim().slice(0, 60);
-      if (!name) { err.textContent = 'Escribe el nombre del producto.'; form.name.focus(); return; }
+      const place = form.donde.value.trim().slice(0, 60);
+      if (!name) { err.textContent = 'Escribe el nombre del producto.'; form.producto.focus(); return; }
       if (!(qty > 0) || qty > 9999) { err.textContent = 'La cantidad tiene que ser un número mayor que 0.'; form.qty.focus(); return; }
       if (Number.isNaN(price) || (price != null && (price < 0 || price >= 1e8))) { err.textContent = 'El precio no es válido.'; form.price.focus(); return; }
       err.textContent = '';
@@ -1591,10 +1591,10 @@ function itemSheet(item) {
         });
         toast(`Se agregó “${name}”`);
         // Seguir agregando: se mantiene el lugar.
-        form.name.value = '';
+        form.producto.value = '';
         form.qty.value = '1';
         form.price.value = '';
-        form.name.focus();
+        form.producto.focus();
       } else {
         S.store.putItem(v.id, item.id, { name: name.slice(0, 120), qty, price, place });
         closeSheet();
