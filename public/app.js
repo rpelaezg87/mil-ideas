@@ -69,6 +69,8 @@ const S = {
   unwatch: null,
   filter: 'all', // 'all' | '' (sin lugar) | nombre del lugar
   installPrompt: null,
+  creating: new Map(), // listId -> promesa de creación pendiente de confirmar
+  openToken: null,
 };
 
 const saveLists = () => ls.set('mi.lists', S.lists);
@@ -229,15 +231,35 @@ function stopWatching() {
 }
 
 function openList(id, { force = false } = {}) {
-  if (!force && S.view?.id === id && S.unwatch) return renderList();
+  if (!force && S.view?.id === id && (S.unwatch || S.view.creating)) return renderList();
   stopWatching();
   S.filter = 'all';
-  const cachedName = S.lists.find((l) => l.id === id)?.name;
-  const cachedType = S.lists.find((l) => l.id === id)?.type;
+  const token = {};
+  S.openToken = token;
+  // Hasta que lleguen los datos reales solo se muestra el nombre (nunca contenido a medias).
+  const creating = S.creating.get(id);
   S.view = {
-    id, list: cachedName ? { id, name: cachedName, type: cachedType } : null, items: [], expenses: [], members: [], loading: true,
+    id,
+    list: null,
+    title: S.lists.find((l) => l.id === id)?.name,
+    items: [],
+    expenses: [],
+    members: [],
+    loading: true,
+    creating: Boolean(creating && navigator.onLine),
   };
   renderList();
+  // Recién creada: esperar a que el servidor confirme, así ya soy miembro al escucharla.
+  // Sin conexión se escucha enseguida (los datos están en el teléfono).
+  if (S.view.creating) {
+    Promise.race([creating, new Promise((r) => setTimeout(r, 20000))])
+      .then(() => { if (S.openToken === token) startWatching(id); });
+  } else {
+    startWatching(id);
+  }
+}
+
+function startWatching(id) {
   S.unwatch = S.store.watchList(id, (snap) => {
     if (S.view?.id !== id) return;
     if (snap.denied) return onDenied(id);
@@ -337,9 +359,9 @@ function renderList() {
   }
   if (!v.list) {
     app.innerHTML = `
-      ${listHeader('Cargando…', false)}
+      ${listHeader(v.title || 'Cargando…', false)}
       <main class="content"><div class="empty">
-        <p class="muted">${navigator.onLine ? 'Cargando la lista…' : 'Sin conexión. La lista se cargará cuando vuelva la señal.'}</p>
+        <p class="muted">${v.creating ? 'Creando…' : navigator.onLine ? 'Cargando…' : 'Sin conexión. Se cargará cuando vuelva la señal.'}</p>
       </div></main>`;
     return;
   }
@@ -943,6 +965,7 @@ const inviteUrl = () => `${location.origin}${location.pathname}?l=${encodeURICom
 
 function shareSheet() {
   const v = S.view;
+  if (!v?.list?.inviteCode) { toast('Un momento, se está cargando…'); return; }
   const url = inviteUrl();
   const canShare = typeof navigator.share === 'function';
   openSheet(`
@@ -1103,12 +1126,11 @@ function newListSheet(type = 'shopping') {
     submit: 'Crear',
     onSave: async (name) => {
       const id = newId(12);
-      // Con conexión se espera a que el servidor confirme (así ya soy miembro al abrirla).
-      // Sin conexión se sigue igual: la lista queda guardada y se envía después.
-      await Promise.race([
-        S.store.createList(id, name, S.me, type).catch(() => {}),
-        new Promise((r) => setTimeout(r, navigator.onLine ? 8000 : 0)),
-      ]);
+      // Se abre enseguida mostrando "Creando…"; openList espera la confirmación del servidor.
+      // Sin conexión, la lista queda guardada en el teléfono y se envía después.
+      const p = Promise.resolve(S.store.createList(id, name, S.me, type)).catch(() => {});
+      S.creating.set(id, p);
+      p.finally(() => S.creating.delete(id));
       upsertMyList(id, name, type);
       go(`#/l/${id}`);
     },
