@@ -1,0 +1,85 @@
+# Mil Ideas
+
+App instalable en cualquier teléfono (iPhone y Android) con herramientas útiles para gestionar en grupo.
+Primera herramienta: **lista de compras compartida**. Cada producto tiene nombre, cantidad, precio y lugar donde comprarlo.
+
+Es una **PWA** (Progressive Web App): se abre desde el navegador y se agrega a la pantalla de inicio como cualquier app, sin pasar por App Store ni Google Play.
+
+## Qué hace
+
+- Crear listas de compras y compartirlas con un enlace o un código.
+- Ver los cambios de los demás en tiempo real.
+- Indicar en cada producto la cantidad, el precio por unidad y el lugar (supermercado, feria, etc.).
+- Ver los productos agrupados por lugar, filtrar por lugar y ver el subtotal de cada uno.
+- Ver el total por comprar y lo que ya está en el carrito. Los productos sin precio se avisan aparte.
+- Ver quién agregó cada producto y quién lo compró.
+- Seguir usándola sin señal: los cambios se envían cuando vuelve la conexión.
+- Tema claro y oscuro, adaptado a pantallas con notch.
+
+## Estructura
+
+```
+public/                 ← todo lo que se publica (sitio estático)
+  index.html
+  app.js                ← pantallas y lógica
+  store.js              ← datos: modo local o Firebase
+  config.js             ← configuración de Firebase (null = modo local)
+  styles.css
+  sw.js                 ← service worker (funciona sin conexión)
+  manifest.webmanifest  ← datos para instalarla
+  icons/
+firestore.rules         ← reglas de seguridad de la base de datos
+scripts/make-icons.mjs  ← genera los íconos (node scripts/make-icons.mjs)
+.github/workflows/pages.yml ← publica public/ en GitHub Pages en cada push a main
+```
+
+No hace falta compilar nada ni instalar dependencias.
+
+## Probarla en la computadora
+
+```bash
+cd public
+python3 -m http.server 8791
+# abrir http://127.0.0.1:8791
+```
+
+Sin Firebase configurado, la app funciona en **modo local**: las listas se guardan solo en ese navegador y la opción de compartir no aparece.
+
+## Publicar en GitHub Pages
+
+1. Crea un repositorio en GitHub y sube este proyecto a la rama `main`.
+2. En el repositorio, entra a **Settings → Pages → Build and deployment** y en **Source** elige **GitHub Actions**.
+3. Cada push a `main` publica la carpeta `public/` en `https://TU-USUARIO.github.io/NOMBRE-DEL-REPO/`.
+
+> En el plan gratuito de GitHub, Pages solo funciona con repositorios **públicos**. La configuración de Firebase en `config.js` puede quedar pública sin problema: la seguridad la dan las reglas de Firestore.
+
+Cuando publiques cambios, sube el número de `VERSION` en `public/sw.js` (por ejemplo `mil-ideas-v2`). Así los teléfonos que ya la instalaron descargan la versión nueva.
+
+## Activar listas compartidas (Firebase)
+
+El plan gratuito (Spark) de Firebase alcanza para empezar.
+
+1. Entra a <https://console.firebase.google.com> y crea un proyecto. Google Analytics no hace falta.
+2. **Authentication → Comenzar → Método de acceso** y activa **Anónimo**. Cada teléfono queda identificado sin pedir correo ni contraseña.
+3. **Authentication → Configuración → Dominios autorizados** y agrega `TU-USUARIO.github.io`.
+4. **Firestore Database → Crear base de datos**. Elige una ubicación cercana, por ejemplo `southamerica-east1` (São Paulo), y empieza en *modo de producción*.
+5. En **Firestore → Reglas**, pega el contenido de [`firestore.rules`](firestore.rules) y publica.
+6. En **Configuración del proyecto (⚙️) → Tus apps**, agrega una app **Web** (`</>`). Copia el objeto `firebaseConfig` en [`public/config.js`](public/config.js), reemplazando `null`.
+7. Sube el cambio a GitHub. Desde ese momento, en cada lista aparece el botón **Compartir**.
+
+Las listas que se crearon en modo local no se pasan solas a la nube.
+
+### Cómo funciona compartir
+
+- Cada lista tiene un ID aleatorio difícil de adivinar. Quien tiene el enlace (`...?l=ID`) o el código puede abrirla y editarla.
+- Las reglas impiden ver el listado de todas las listas: solo se puede entrar a una conociendo su ID.
+- **Salir de esta lista** solo la quita de tu teléfono; para los demás sigue existiendo.
+
+## Instalar en el teléfono
+
+- **iPhone (Safari):** abre el enlace, toca **Compartir** y luego **Agregar a inicio**. La app muestra este mismo aviso.
+- **Android (Chrome):** abre el enlace y toca **Instalar** en la app, o usa el menú ⋮ → **Instalar app**.
+
+## Próximas herramientas
+
+La pantalla de inicio ya tiene lugar para más herramientas: **Tareas** y **Gastos compartidos** aparecen como "Próximamente". Para sumar una nueva se agrega una tarjeta en `showHome()`, sus pantallas en `app.js` y sus funciones de datos en `store.js`, con las reglas que le correspondan en `firestore.rules`.

@@ -1,0 +1,48 @@
+rules_version = '2';
+
+// Reglas de seguridad para Mil Ideas.
+// - Cada teléfono inicia sesión anónima automáticamente.
+// - Una lista solo se puede abrir conociendo su ID (va en el enlace para compartir):
+//   no se permite listar todas las listas.
+// - Se validan los campos y tamaños de lo que se guarda.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+
+    match /lists/{listId} {
+      function validList(d) {
+        return d.keys().hasOnly(['name', 'type', 'createdBy', 'createdAt', 'updatedAt'])
+          && str(d.name, 1, 80)
+          && d.type == 'shopping'
+          && str(d.createdBy, 0, 40)
+          && d.createdAt is number && d.updatedAt is number;
+      }
+
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && listId.size() >= 16 && validList(request.resource.data);
+      allow update: if signedIn() && validList(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+
+      match /items/{itemId} {
+        function listExists() { return exists(/databases/$(database)/documents/lists/$(listId)); }
+        function validItem(d) {
+          return d.keys().hasOnly(['name', 'qty', 'price', 'place', 'bought', 'addedBy', 'boughtBy', 'createdAt', 'updatedAt'])
+            && str(d.name, 1, 120)
+            && d.qty is number && d.qty > 0 && d.qty <= 9999
+            && (d.price == null || (d.price is number && d.price >= 0 && d.price < 100000000))
+            && str(d.place, 0, 60)
+            && d.bought is bool
+            && str(d.addedBy, 0, 40) && str(d.boughtBy, 0, 40)
+            && d.createdAt is number && d.updatedAt is number;
+        }
+
+        allow read: if signedIn();
+        allow create, update: if signedIn() && listExists() && validItem(request.resource.data);
+        allow delete: if signedIn();
+      }
+    }
+  }
+}
