@@ -49,6 +49,7 @@ function toast(msg) {
 }
 
 const icon = {
+  user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
@@ -79,7 +80,15 @@ const S = {
   openToken: null,
 };
 
-const saveLists = () => ls.set('mi.lists', S.lists);
+const saveLists = () => {
+  ls.set('mi.lists', S.lists);
+  saveProfile();
+};
+// Con cuenta, el nombre y las listas se guardan también en la nube.
+function saveProfile() {
+  if (S.store?.mode !== 'cloud' || !S.store.account()) return;
+  S.store.saveProfile({ name: S.me, lists: S.lists });
+}
 const knownPlaces = () => ls.get('mi.places', []);
 function rememberPlace(p) {
   if (!p) return;
@@ -114,6 +123,10 @@ function route() {
   const invite = params.get('l');
   if (invite) {
     const code = params.get('k');
+    // En iPhone los enlaces siempre abren Safari, que no comparte datos con la app
+    // instalada: antes de unirse aquí, se ofrece copiar la invitación para la app.
+    if (code && isIOS() && !isStandalone() && !S.inviteChoice) return showOpenInApp(location.href, invite, code);
+    S.inviteChoice = false;
     if (code) ls.set(`mi.invite.${invite}`, code);
     history.replaceState(null, '', `${location.pathname}#/l/${encodeURIComponent(invite)}`);
   }
@@ -121,6 +134,41 @@ function route() {
   const m = location.hash.match(/^#\/l\/([A-Za-z0-9_-]{6,64})/);
   if (m) return openList(m[1]);
   return showHome();
+}
+
+/* ------------------------------------------------ invitación abierta en Safari --- */
+
+function showOpenInApp(url, invite, code) {
+  stopWatching();
+  stopHomeWatch();
+  app.innerHTML = `
+    <main class="welcome">
+      <img src="icons/icon-192.png" alt="" class="welcome-logo" width="72" height="72">
+      <h1>Te invitaron a una lista</h1>
+      <p class="muted">¿Ya instalaste Mil Ideas en este iPhone? El iPhone abre los enlaces en Safari, y Safari no comparte datos con la app instalada.</p>
+      <div class="stack">
+        <button class="btn primary block" id="copy-invite">Copiar invitación para la app</button>
+        <ol class="steps hidden" id="invite-steps">
+          <li>Abre <strong>Mil Ideas</strong> desde tu pantalla de inicio.</li>
+          <li>Toca <strong>Unirme con un enlace</strong>.</li>
+          <li>Toca <strong>Pegar</strong> y luego <strong>Unirme</strong>.</li>
+        </ol>
+        <button class="btn block" id="stay-safari">No tengo la app: seguir en Safari</button>
+      </div>
+    </main>`;
+  $('#copy-invite').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Invitación copiada');
+    } catch {
+      prompt('Copia este enlace:', url);
+    }
+    $('#invite-steps').classList.remove('hidden');
+  });
+  $('#stay-safari').addEventListener('click', () => {
+    S.inviteChoice = true;
+    route();
+  });
 }
 
 /* ---------------------------------------------------------------- bienvenida --- */
@@ -141,6 +189,9 @@ function showWelcome() {
         <button class="btn primary block" type="submit">Empezar</button>
       </form>
       <p class="hint">Tu nombre aparece junto a lo que agregas a una lista compartida.</p>
+      ${S.store?.mode === 'cloud' ? `
+        <p class="have-account">¿Ya usas Mil Ideas en otro teléfono o en la app?
+          <button class="link" data-act="sign-in">Entrar con mi cuenta</button></p>` : ''}
     </main>`;
   const form = $('#welcome-form');
   form.addEventListener('submit', (e) => {
@@ -343,7 +394,10 @@ function renderHome() {
         <p class="eyebrow">Hola, ${esc(S.me)}</p>
         <h1>Mil Ideas</h1>
       </div>
-      ${S.installPrompt ? '<button class="btn small" data-act="install">Instalar</button>' : ''}
+      <div class="row">
+        ${S.installPrompt ? '<button class="btn small" data-act="install">Instalar</button>' : ''}
+        ${S.store.mode === 'cloud' ? `<button class="icon-btn" data-act="account" aria-label="Mi cuenta">${icon.user}</button>` : ''}
+      </div>
     </header>
     <main class="content">
       ${showIOSHint ? `
@@ -1665,6 +1719,7 @@ function meSheet() {
     onSave: (name) => {
       S.me = name;
       ls.set('mi.me', name);
+      saveProfile();
       if (S.store.mode === 'cloud') S.lists.forEach((l) => S.store.setMyName(l.id, name));
       route();
     },
@@ -1694,17 +1749,55 @@ function newListSheet(type = 'shopping') {
   });
 }
 
+const parseInvite = (val) => {
+  const l = String(val).match(/[?&]l=([A-Za-z0-9_-]{6,64})/);
+  const k = String(val).match(/[?&]k=([A-Za-z0-9_-]{6,64})/);
+  return l && k ? { id: l[1], code: k[1] } : null;
+};
+
 function joinSheet() {
-  textSheet({
-    title: 'Unirme a una lista', label: 'Enlace de invitación', value: '', placeholder: 'Pega el enlace que te enviaron',
-    max: 400, submit: 'Unirme',
-    onSave: (val) => {
-      const l = val.match(/[?&]l=([A-Za-z0-9_-]{6,64})/);
-      const k = val.match(/[?&]k=([A-Za-z0-9_-]{6,64})/);
-      if (!l || !k) { toast('Ese enlace no parece válido'); return; }
-      ls.set(`mi.invite.${l[1]}`, k[1]);
-      go(`#/l/${l[1]}`);
-    },
+  const canPaste = Boolean(navigator.clipboard?.readText);
+  openSheet(`
+    <form class="sheet-form">
+      <h2>Unirme a una lista</h2>
+      <label class="field">
+        <span>Enlace de invitación</span>
+        <span class="paste-row">
+          <input name="v" required maxlength="400" autocomplete="off" placeholder="Pega el enlace que te enviaron" enterkeyhint="done">
+          ${canPaste ? '<button type="button" class="btn small" data-paste>Pegar</button>' : ''}
+        </span>
+      </label>
+      <p class="hint">También puedes pegar el mensaje completo que te mandaron.</p>
+      <div class="actions">
+        <button type="button" class="btn" data-close>Cancelar</button>
+        <button type="submit" class="btn primary">Unirme</button>
+      </div>
+    </form>`, (sheet) => {
+    const form = $('form', sheet);
+    const join = (val) => {
+      const inv = parseInvite(val);
+      if (!inv) { toast('Ese enlace no parece válido'); return; }
+      closeSheet(true);
+      ls.set(`mi.invite.${inv.id}`, inv.code);
+      go(`#/l/${inv.id}`);
+    };
+    if (!canPaste) setTimeout(() => form.v.focus(), 60);
+    $('[data-paste]', sheet)?.addEventListener('click', async () => {
+      try {
+        const txt = (await navigator.clipboard.readText()).trim();
+        if (!txt) { toast('No hay nada copiado'); return; }
+        form.v.value = txt.slice(0, 400);
+        if (parseInvite(txt)) join(txt);
+        else toast('Lo copiado no es una invitación');
+      } catch {
+        toast('No se pudo pegar: mantén pulsado el campo y elige Pegar');
+        form.v.focus();
+      }
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      join(form.v.value.trim());
+    });
   });
 }
 
@@ -1757,6 +1850,159 @@ function deleteList() {
   toast(isExp ? 'Grupo eliminado' : 'Lista eliminada');
 }
 
+/* ------------------------------------------------------------------ cuenta --- */
+
+const AUTH_ERRORS = {
+  'auth/email-already-in-use': 'Ese correo ya tiene una cuenta. Usa “Entrar” en lugar de crearla.',
+  'auth/credential-already-in-use': 'Ese correo ya tiene una cuenta. Usa “Entrar” en lugar de crearla.',
+  'auth/invalid-credential': 'Correo o contraseña incorrectos.',
+  'auth/wrong-password': 'Correo o contraseña incorrectos.',
+  'auth/user-not-found': 'No hay ninguna cuenta con ese correo.',
+  'auth/invalid-email': 'Ese correo no parece válido.',
+  'auth/weak-password': 'La contraseña debe tener al menos 6 caracteres.',
+  'auth/too-many-requests': 'Demasiados intentos. Espera un momento y vuelve a probar.',
+  'auth/network-request-failed': 'Sin conexión. Inténtalo cuando tengas señal.',
+  'auth/operation-not-allowed': 'Las cuentas con correo aún no están activadas en Firebase.',
+};
+const authError = (err) => AUTH_ERRORS[err?.code] || 'No se pudo completar. Inténtalo de nuevo.';
+
+function credentialsForm(submit, extra = '') {
+  return `
+    <label class="field"><span>Correo</span>
+      <input name="email" type="email" required maxlength="120" autocomplete="email" inputmode="email" autocapitalize="off" placeholder="tu@correo.com"></label>
+    <label class="field"><span>Contraseña</span>
+      <input name="pass" type="password" required minlength="6" maxlength="100" autocomplete="${submit === 'Entrar' ? 'current-password' : 'new-password'}" placeholder="Al menos 6 caracteres"></label>
+    <p class="form-error"></p>
+    ${extra}
+    <div class="actions">
+      <button type="button" class="btn" data-close>Cancelar</button>
+      <button type="submit" class="btn primary">${submit}</button>
+    </div>`;
+}
+
+function mountCredentials(sheet, action) {
+  const form = $('form', sheet);
+  const errEl = $('.form-error', sheet);
+  const btn = $('button[type=submit]', sheet);
+  setTimeout(() => form.email.focus(), 60);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errEl.textContent = '';
+    btn.disabled = true;
+    try {
+      await action(form.email.value.trim(), form.pass.value);
+    } catch (err) {
+      console.warn(err);
+      errEl.textContent = authError(err);
+      btn.disabled = false;
+    }
+  });
+  return form;
+}
+
+function accountSheet() {
+  const acc = S.store.account();
+  if (acc) {
+    openSheet(`
+      <div class="sheet-form">
+        <h2>Mi cuenta</h2>
+        <p>Entraste como <strong>${esc(acc.email)}</strong>.</p>
+        <p class="hint">Tus listas y tu nombre se guardan en tu cuenta. Para verlos en otro teléfono, en Safari o en la app instalada, toca “Entrar con mi cuenta” y usa este correo.</p>
+        <div class="menu">
+          <button data-m="me">Cambiar mi nombre (${esc(S.me)})</button>
+          <button data-m="out" class="danger">Cerrar sesión en este teléfono</button>
+        </div>
+      </div>`, (sheet) => {
+      $('[data-m=me]', sheet).addEventListener('click', meSheet);
+      $('[data-m=out]', sheet).addEventListener('click', async () => {
+        if (!confirm('¿Cerrar sesión? Tus listas siguen en tu cuenta y vuelven al entrar de nuevo.')) return;
+        await S.store.signOut().catch(() => {});
+        resetDevice();
+      });
+    });
+    return;
+  }
+  openSheet(`
+    <form class="sheet-form">
+      <h2>Guarda tu cuenta</h2>
+      <p class="hint">Así eres la misma persona en otro teléfono, en Safari o en la app instalada, y no pierdes tus listas si cambias de teléfono. Solo necesitas un correo y una contraseña.</p>
+      ${credentialsForm('Guardar cuenta', `
+        <p class="hint">¿Ya tienes cuenta? <button type="button" class="link" data-signin>Entrar con mi cuenta</button></p>
+        <button type="button" class="link" data-m="me">Cambiar mi nombre (${esc(S.me)})</button>`)}
+    </form>`, (sheet) => {
+    $('[data-signin]', sheet).addEventListener('click', signInSheet);
+    $('[data-m=me]', sheet).addEventListener('click', meSheet);
+    mountCredentials(sheet, async (email, pass) => {
+      await S.store.linkAccount(email, pass);
+      saveProfile();
+      syncProfile();
+      closeSheet();
+      toast('Cuenta guardada');
+      showHome();
+    });
+  });
+}
+
+function signInSheet() {
+  const losing = S.lists.length && !S.store.account();
+  openSheet(`
+    <form class="sheet-form">
+      <h2>Entrar con mi cuenta</h2>
+      <p class="hint">Usa el correo y la contraseña con los que guardaste tu cuenta.</p>
+      ${losing ? `<p class="warn-text">Tienes ${S.lists.length === 1 ? '1 lista' : `${S.lists.length} listas`} en este teléfono: las que no estén en tu cuenta dejarán de verse aquí. Si quieres conservarlas, mejor toca “Guardar cuenta” en lugar de entrar.</p>` : ''}
+      ${credentialsForm('Entrar', '<button type="button" class="link" data-reset>Olvidé mi contraseña</button>')}
+    </form>`, (sheet) => {
+    const form = mountCredentials(sheet, async (email, pass) => {
+      await S.store.signIn(email, pass);
+      resetDevice();
+    });
+    $('[data-reset]', sheet).addEventListener('click', async () => {
+      const email = form.email.value.trim();
+      if (!email) { form.email.focus(); toast('Escribe tu correo primero'); return; }
+      try {
+        await S.store.resetPassword(email);
+        toast('Te enviamos un correo para cambiar la contraseña');
+      } catch (err) { toast(authError(err)); }
+    });
+  });
+}
+
+// Al entrar o salir de una cuenta cambia el usuario: se borra lo guardado en este
+// teléfono y se vuelve a cargar (con cuenta, el nombre y las listas llegan de la nube).
+function resetDevice() {
+  const keep = location.hash.startsWith('#/l/') ? location.hash : '';
+  Object.keys(localStorage).filter((k) => k.startsWith('mi.') && !k.startsWith('mi.invite.') && k !== 'mi.places' && k !== 'mi.hideIOSHint')
+    .forEach((k) => localStorage.removeItem(k));
+  location.replace(`${location.pathname}${keep}`);
+}
+
+// Con cuenta: el nombre y las listas se mantienen al día desde la nube.
+function syncProfile() {
+  if (S.store.mode !== 'cloud' || !S.store.account() || S.profileWatch) return Promise.resolve();
+  return new Promise((resolve) => {
+    let first = true;
+    const timer = setTimeout(() => { first = false; resolve(); }, 5000);
+    S.profileWatch = S.store.watchProfile((p) => {
+      if (!p) {
+        saveProfile(); // cuenta recién creada desde otra versión: subir lo de este teléfono
+      } else {
+        // Al abrir, las listas de este teléfono que la cuenta todavía no tiene se suman.
+        const remote = p.lists || [];
+        const ids = new Set(remote.map((l) => l.id));
+        const extra = first ? S.lists.filter((l) => !ids.has(l.id)) : [];
+        const merged = [...remote, ...extra];
+        const changed = JSON.stringify(merged) !== JSON.stringify(S.lists) || (p.name && p.name !== S.me);
+        S.lists = merged;
+        ls.set('mi.lists', S.lists);
+        if (p.name) { S.me = p.name; ls.set('mi.me', p.name); }
+        if (extra.length) saveProfile();
+        if (changed && !first && S.me && !location.hash.startsWith('#/l/')) showHome();
+      }
+      if (first) { first = false; clearTimeout(timer); resolve(); }
+    });
+  });
+}
+
 /* ---------------------------------------------------------------- eventos --- */
 
 app.addEventListener('click', async (e) => {
@@ -1768,6 +2014,8 @@ app.addEventListener('click', async (e) => {
   if (act === 'home') go('#/');
   if (act === 'new-list') newListSheet(el.dataset.type);
   if (act === 'join') joinSheet();
+  if (act === 'account') accountSheet();
+  if (act === 'sign-in') signInSheet();
   if (act === 'add') { if (isExpenses()) expenseSheet(null); else if (isTasks()) taskSheet(null); else itemSheet(null); }
   if (act === 'task-filter') { S.taskFilter = el.dataset.f; renderList(); }
   if (act === 'clear-done') clearDone();
@@ -1872,6 +2120,7 @@ async function start() {
       </main>`;
     return;
   }
+  await syncProfile();
   route();
 }
 

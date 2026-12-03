@@ -21,6 +21,13 @@
 //   resetInvite(listId)                  cambiar el enlace (solo creador)
 //   deleteList(listId, { items, expenses, tasks, members })   eliminar para todos (solo creador; ids)
 //   setMyName(listId, name)
+// Solo en la nube (cuenta para usar las mismas listas en otro teléfono o navegador):
+//   account() -> { email } | null           null = usuario anónimo
+//   linkAccount(email, pass)                 guardar este usuario con correo (mismo uid)
+//   signIn(email, pass)                      entrar a una cuenta existente (cambia el uid)
+//   signOut() / resetPassword(email)
+//   watchProfile(cb) -> unsubscribe          cb({ name, lists } | null)
+//   saveProfile({ name, lists })
 
 import { firebaseConfig, emulator } from './config.js';
 
@@ -150,7 +157,10 @@ async function cloudStore(config) {
     import(`${FB}/firebase-auth.js`),
     import(`${FB}/firebase-firestore.js`),
   ]);
-  const { getAuth, signInAnonymously, onAuthStateChanged, connectAuthEmulator } = auth;
+  const {
+    getAuth, signInAnonymously, connectAuthEmulator,
+    EmailAuthProvider, linkWithCredential, signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
+  } = auth;
   const {
     initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
     doc, collection, setDoc, deleteDoc, onSnapshot, writeBatch,
@@ -167,12 +177,10 @@ async function cloudStore(config) {
   }
 
   // Sesión anónima: cada teléfono obtiene un usuario sin pedir correo ni contraseña.
-  const user = await new Promise((resolve, reject) => {
-    const stop = onAuthStateChanged(a, (u) => {
-      if (u) { stop(); resolve(u); }
-    });
-    if (!a.currentUser) signInAnonymously(a).catch((err) => { stop(); reject(err); });
-  });
+  // Primero se espera a que cargue la sesión guardada (anónima o con cuenta);
+  // solo si no hay ninguna se crea un usuario anónimo nuevo.
+  await a.authStateReady();
+  const user = a.currentUser || (await signInAnonymously(a)).user;
   const uid = user.uid;
 
   const listRef = (id) => doc(db, 'lists', id);
@@ -181,6 +189,7 @@ async function cloudStore(config) {
   const membersCol = (listId) => collection(db, 'lists', listId, 'members');
   const expenseRef = (listId, expenseId) => doc(db, 'lists', listId, 'expenses', expenseId);
   const taskRef = (listId, taskId) => doc(db, 'lists', listId, 'tasks', taskId);
+  const profileRef = () => doc(db, 'users', uid);
   const contentCol = (listId, coll) => collection(db, 'lists', listId, coll);
 
   // Sin conexión, las promesas de escritura no se resuelven hasta que vuelve la señal,
@@ -323,6 +332,30 @@ async function cloudStore(config) {
     },
     async setMyName(listId, name) {
       fire(setDoc(memberRef(listId, uid), { name }, { merge: true }));
+    },
+
+    account() {
+      const u = a.currentUser;
+      return u && !u.isAnonymous ? { email: u.email } : null;
+    },
+    async linkAccount(email, pass) {
+      await linkWithCredential(a.currentUser, EmailAuthProvider.credential(email, pass));
+    },
+    async signIn(email, pass) {
+      await signInWithEmailAndPassword(a, email, pass);
+    },
+    async signOut() {
+      await signOut(a);
+    },
+    async resetPassword(email) {
+      await sendPasswordResetEmail(a, email);
+    },
+    watchProfile(cb) {
+      return onSnapshot(profileRef(), (s) => cb(s.exists() ? s.data() : null), (err) => console.error(err));
+    },
+    saveProfile({ name, lists }) {
+      const clean = lists.slice(0, 300).map((l) => ({ id: l.id, name: String(l.name || 'Lista').slice(0, 80), type: l.type || 'shopping' }));
+      fire(setDoc(profileRef(), { name, lists: clean, updatedAt: Date.now() }));
     },
   };
 }

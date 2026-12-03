@@ -607,3 +607,14 @@ body.sheet-open #toast.show { transform: translate(-50%, 0); }
 .join-card:active { transform: scale(0.98); }
 .join-card .tool-icon { margin: 0; flex: none; }
 .join-card .w-text { flex: 1; }
+
+/* --- cuenta e invitaciones en Safari --- */
+.topbar.home .row { align-items: center; }
+.have-account { margin-top: 28px; font-size: 14px; color: var(--muted); }
+.have-account .link { display: block; margin: 4px auto 0; font-size: 16px; }
+.warn-text { font-size: 14px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 10px 12px; }
+.sheet-form .link { align-self: flex-start; }
+.steps { text-align: left; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
+.hidden { display: none !important; }
+.paste-row { display: flex; gap: 8px; align-items: center; }
+.paste-row input { flex: 1; min-width: 0; }

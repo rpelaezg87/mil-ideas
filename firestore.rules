@@ -21,6 +21,17 @@ service cloud.firestore {
     function isMember(listId) { return signedIn() && exists(memberPath(listId, me())); }
     function ownerOf(listId) { return get(listPath(listId)).data.owner; }
 
+    // Perfil de cuenta: nombre y listas, para abrir las mismas en otro teléfono.
+    // Solo lo lee y lo escribe su dueño.
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['name', 'lists', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 40
+        && request.resource.data.lists is list && request.resource.data.lists.size() <= 300
+        && request.resource.data.updatedAt is number;
+    }
+
     match /lists/{listId} {
       function validList(d) {
         return d.keys().hasOnly(['name', 'type', 'owner', 'inviteCode', 'createdBy', 'createdAt', 'updatedAt'])
